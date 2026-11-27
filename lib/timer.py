@@ -1,36 +1,25 @@
+import os
 import re
-import time
 import sys
 import select
 import termios
 import tty
 
 
-class TimerInterrupted(Exception):
-    pass
-
-
-class DayflowAborted(Exception):
-    """Raised when user presses q to quit everything."""
-    pass
-
-
-paused = False
-pause_start_time = 0
-total_paused_duration = 0
-
-
-def _check_keypress():
+def read_key():
     """
-    Check for a single keypress without blocking.
-    Returns the character pressed, or None.
+    Return one pressed key without blocking, or None.
+
+    Reads straight from the file descriptor: going through sys.stdin's
+    buffer can swallow a second quick keypress until another key arrives.
     """
     if not sys.stdin.isatty():
         return None
 
-    # Check if data is available on stdin
-    if select.select([sys.stdin], [], [], 0)[0]:
-        return sys.stdin.read(1)
+    fd = sys.stdin.fileno()
+    if select.select([fd], [], [], 0)[0]:
+        data = os.read(fd, 1)
+        return data.decode(errors="ignore") or None
 
     return None
 
@@ -155,93 +144,9 @@ def format_seconds(seconds):
     Convert seconds into HH:MM:SS
     """
 
+    seconds = int(seconds)
     hours = seconds // 3600
     minutes = (seconds % 3600) // 60
     secs = seconds % 60
 
     return f"{hours:02}:{minutes:02}:{secs:02}"
-
-
-def countdown(duration_seconds, tick_callback=None):
-    """
-    Main countdown loop.
-
-    tick_callback(elapsed, remaining)
-        optional callback every second
-    """
-
-    global paused, pause_start_time, total_paused_duration
-
-    start_time = time.time()
-    total_paused_duration = 0
-    remaining = duration_seconds
-    elapsed = 0
-
-    try:
-
-        while elapsed < duration_seconds:
-
-            # Check for keyboard input
-            key = _check_keypress()
-
-            if key == "p" or key == "P":
-                if paused:
-                    resume_timer()
-                else:
-                    pause_timer()
-            elif key == "q" or key == "Q":
-                raise DayflowAborted
-
-            if paused:
-
-                if pause_start_time == 0:
-                    pause_start_time = time.time()
-
-                if tick_callback:
-                    tick_callback(elapsed, remaining, paused=True)
-
-                time.sleep(0.2)
-                continue
-
-            if pause_start_time != 0:
-
-                total_paused_duration += time.time() - pause_start_time
-                pause_start_time = 0
-
-            elapsed = int(
-                time.time() - start_time - total_paused_duration
-            )
-
-            remaining = duration_seconds - elapsed
-
-            if remaining < 0:
-                remaining = 0
-
-            if tick_callback:
-                tick_callback(elapsed, remaining)
-
-            time.sleep(0.2)
-
-    except (TimerInterrupted, KeyboardInterrupt):
-        raise DayflowAborted
-
-    return True
-
-
-def pause_timer():
-    global paused, pause_start_time
-    if not paused:
-        pause_start_time = time.time()
-    paused = True
-
-
-def resume_timer():
-    global paused, pause_start_time, total_paused_duration
-    if paused and pause_start_time != 0:
-        total_paused_duration += time.time() - pause_start_time
-        pause_start_time = 0
-    paused = False
-
-
-def is_paused():
-    return paused

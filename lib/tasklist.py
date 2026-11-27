@@ -1,14 +1,11 @@
-"""Parse tasks.txt and load it into Taskwarrior.
+"""Parse task lines like `30min | Write documentation` (used by the board's
+"Import tasks.txt" and by dayflow-edit).
 
 Line format:   estimate | description
 Blank lines and lines starting with # are ignored.
-
-Run as `python -m lib.tasklist tasks.txt` (used by start.sh).
 """
 
-import sys
-
-from lib.timer import parse_estimate, to_iso_duration
+from lib.timer import parse_estimate
 
 
 def parse_line(line):
@@ -47,27 +44,3 @@ def parse_task_file(path):
                 problems.append((n, line, str(e)))
 
     return tasks, problems
-
-
-def main(argv):
-    from lib.tasks import add_task, clear_dayflow_today, DAYFLOW_TAG
-
-    path = argv[1] if len(argv) > 1 else "tasks.txt"
-    tasks, problems = parse_task_file(path)
-
-    for n, line, reason in problems:
-        print(f"  skipping line {n}: {line!r} ({reason})", file=sys.stderr)
-
-    if not tasks:
-        print(f"No valid tasks found in {path}", file=sys.stderr)
-        return 1
-
-    clear_dayflow_today()
-    for seconds, desc in tasks:
-        add_task(desc, to_iso_duration(seconds), tags=("today", DAYFLOW_TAG))
-
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv))

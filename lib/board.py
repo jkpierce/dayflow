@@ -219,6 +219,8 @@ class CardWidget(Gtk.Box):
 
         menu = Gio.Menu()
         menu.append("Edit…", f"win.card-edit::{card['id']}")
+        if card["column"] != "done":
+            menu.append("Reset timer", f"win.card-reset::{card['id']}")
         if card["column"] != "todo":
             menu.append("Move to To Do", f"win.card-move::{card['id']}:todo")
         if card["column"] != "doing":
@@ -521,6 +523,10 @@ class NowPanel(Gtk.Box):
         self.play.add_css_class("circular")
         self.play.add_css_class("suggested-action")
         self.play.connect("clicked", lambda *_: self._act("toggle"))
+        self.reset = Gtk.Button(icon_name="view-refresh-symbolic",
+                                tooltip_text="Reset timer to the full estimate")
+        self.reset.add_css_class("circular")
+        self.reset.connect("clicked", lambda *_: self._act("reset"))
         self.extend = Gtk.Button(label="+5 min",
                                  tooltip_text="Give this card 5 more minutes")
         self.extend.add_css_class("pill")
@@ -529,7 +535,7 @@ class NowPanel(Gtk.Box):
                                tooltip_text="Mark done")
         self.done.add_css_class("circular")
         self.done.connect("clicked", lambda *_: self._act("done"))
-        for b in (self.play, self.extend, self.done):
+        for b in (self.play, self.reset, self.extend, self.done):
             buttons.append(b)
         self.append(buttons)
 
@@ -543,6 +549,8 @@ class NowPanel(Gtk.Box):
             return
         if what == "toggle":
             self.win.toggle(self.card_id)
+        elif what == "reset":
+            self.win.reset_timer(self.card_id)
         elif what == "extend":
             self.win.extend(self.card_id)
         elif what == "done":
@@ -566,6 +574,7 @@ class NowPanel(Gtk.Box):
             self.play.set_icon_name("media-playback-start-symbolic")
             self.clock.set_label("")
             self.progress.set_visible(False)
+            self.reset.set_visible(False)
             self.extend.set_visible(False)
             self.done.set_visible(False)
             return
@@ -592,6 +601,7 @@ class NowPanel(Gtk.Box):
             self.progress.remove_css_class("overtime")
         self.progress.set_visible(True)
         self.progress.set_fraction(min(1.0, elapsed / target) if target else 1.0)
+        self.reset.set_visible(True)
         self.extend.set_visible(True)
         self.done.set_visible(True)
 
@@ -676,6 +686,7 @@ class BoardWindow(Adw.ApplicationWindow):
             self.add_action(a)
 
         add("card-edit", lambda a, p: self.edit_dialog(p.get_string()), "s")
+        add("card-reset", lambda a, p: self.reset_timer(p.get_string()), "s")
         add("card-delete", lambda a, p: self.delete_dialog(p.get_string()), "s")
         add("card-move", lambda a, p: self.move(*p.get_string().split(":")), "s")
         add("import-file", lambda *_: self.import_dialog())
@@ -774,6 +785,22 @@ class BoardWindow(Adw.ApplicationWindow):
         else:
             self._start(card)
             self._commit()
+
+    def reset_timer(self, card_id):
+        """Start the note's countdown over at its full estimate.
+
+        A running timer keeps running from zero; a paused one stays paused.
+        Time already tracked in Timewarrior is kept.
+        """
+        card = self.board.get(card_id)
+        if not card:
+            return
+        card["spent"] = 0.0
+        card["extended"] = 0
+        card["alerted"] = False
+        if card.get("running_since"):
+            card["running_since"] = time.time()
+        self._commit()
 
     def extend(self, card_id):
         card = self.board.get(card_id)

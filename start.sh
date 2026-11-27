@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
+# Dayflow terminal timer: runs through the board's To Do / Doing notes.
+# Edit the notes with ./edit-board.sh (the dayflow-edit command).
 set -e
-
 cd "$(dirname "$0")"
 
-TASKS_FILE="${1:-tasks.txt}"
+# Use a Python that has `rich` (conda/venv pythons often do; the system one
+# may not).
+for py in python3 python /usr/bin/python3; do
+    if command -v "$py" >/dev/null 2>&1 && "$py" -c "import rich" 2>/dev/null; then
+        exec "$py" -m lib.scheduler "$@"
+    fi
+done
 
-if [ ! -f "$TASKS_FILE" ]; then
-    echo "Error: $TASKS_FILE not found in $(pwd)"
-    exit 1
-fi
-
-# Parse tasks.txt and load it into Taskwarrior. Malformed lines are reported
-# and skipped. Only tasks a previous Dayflow run added (+today +dayflow) are
-# cleared first; your other +today tasks are left alone.
-python -m lib.tasklist "$TASKS_FILE"
-
-python -m lib.scheduler
+echo "Dayflow needs the Python package 'rich':  pip install rich" >&2
+echo "  (or on Ubuntu:  sudo apt install python3-rich)" >&2
+exit 1

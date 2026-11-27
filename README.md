@@ -1,59 +1,111 @@
 # Dayflow
 
-A task-timer that reads tasks from a text file, tracks them with **Taskwarrior** + **Timewarrior**, and notifies you with desktop popups and sounds at each task transition.
+A task timer with two faces that share one task list:
 
-## Features
+- **Dayflow Board**: a desktop kanban board of post-it notes (To Do → Doing → Done)
+  where dragging a note into Doing starts its timer.
+- **Terminal timer**: a live terminal dashboard that runs through the same notes
+  one after another.
 
-- **Reads tasks from a plain text file** — no manual taskwarrior commands needed
-- **Live terminal dashboard** — shows current task, elapsed/remaining time, and upcoming queue
-- **Desktop notifications** — combined popup at each transition shows what finished and what's next
-- **Sound alerts** — Star Trek computer alarm plays when a task completes
-- **Keyboard controls** — `p` to pause/resume, `q` to quit
-- **Auto-advance** — tasks run one after the other automatically
-- **Time tracking** — time is logged in Timewarrior
+Edit the list as plain text with `./edit-board.sh`, from the board window, or both.
+Time is tracked in **Timewarrior**, tasks live in **Taskwarrior**, and you get desktop
+notifications and an alarm sound when a note's time is up.
 
-## Dayflow Board (kanban + timer)
+## Commands
 
-A desktop window with three columns of post-it notes:
-**To Do** (pink) → **Doing** (yellow) → **Done** (blue).
-Notes are big when a column has room and shrink into 2–4 per row as it fills up.
-Each note lands at a slightly random angle and offset whenever you move it.
+| Script | Suggested alias | What it does |
+|--------|-----------------|--------------|
+| `./board.sh` | `dayflow` | Open the kanban board |
+| `./edit-board.sh` | `dayflow-edit` | Edit the notes as text in your editor |
+| `./start.sh` | `dayflow-timer` | Run the notes in the terminal timer |
+| `./install-board.sh` | | Add "Dayflow Board" to the GNOME app grid |
 
-```bash
-./board.sh            # run it
-./install-board.sh    # optional: add "Dayflow Board" to the GNOME app grid
+## Editing the notes (`dayflow-edit`)
+
+Opens the notes in your editor (`$VISUAL`, `$EDITOR`, else nano):
+
+```
+## To Do
+30min | Write documentation
+1h    | Review pull requests
+## Doing
+15min | Check email
+## Done
+10min | Sell off stocks
 ```
 
-- **Add a note**: type `30min | Write documentation` in the box and press Enter
-  (no `|` and estimate means 25 minutes). Each note also becomes a Taskwarrior task tagged `+dayflow`.
-- **Drag a note into Doing** to start its timer and Timewarrior tracking. Only one
-  note runs at a time; starting another pauses the first. ▶ on a note does the same.
-- **When the estimate is reached** you get a notification and the alarm sound; the
-  note keeps counting into overtime (in red) until you finish it. `+5 min` gives it more time.
-- **Drag a note into Done** (or press ✓) to stop tracking and mark the task completed.
-  Dragging it back out of Done reopens the task.
-- The **⋮** menu on a note edits, moves, or deletes it. The header menu imports
-  `tasks.txt`, pulls existing `+today` tasks from Taskwarrior, or clears the Done column.
-- **Edit as text**: `./edit-board.sh` opens the board in your editor (`$EDITOR`, else nano)
-  as `estimate | title` lines under `## To Do`, `## Doing`, `## Done` headings. Edit, move,
-  add or delete lines, then save and close; the board and Taskwarrior are updated, and an
-  open board window reloads by itself.
-- Closing the window pauses the running note so Timewarrior doesn't track overnight.
-  The board is saved in `~/.local/share/dayflow/board.json`.
+- Change a line to change the estimate. Move a line under another heading to move the note.
+- Add a line to add a note (no `|` and estimate means 25 minutes). Delete a line to delete
+  the note; its Taskwarrior task is deleted too unless it was already completed.
+- Notes are matched by title, so renaming a title counts as delete + add.
+- Save and close to apply. Typos are reported and the editor reopens.
+- An open board window, or a running terminal timer, picks up the change within seconds.
 
-Needs GTK 4 + libadwaita for the system Python (preinstalled on Ubuntu 25.10;
-otherwise `sudo apt install python3-gi gir1.2-adw-1`). Ubuntu doesn't ship Comic Sans,
-so the notes use Comic Neue (`sudo apt install fonts-comic-neue`).
+Estimates: `30min`, `1h`, `1h30min`, `1h30`, `90m`, `15min`, `30sec`, `10s`, `1.5h`, etc.
+A bare number means minutes.
+
+## Dayflow Board
+
+Notes are pink in To Do, yellow in Doing and blue in Done. They're big when a column has
+room and shrink into 2–4 per row as it fills up, and each lands at a slightly random angle
+whenever you move it.
+
+- **Add a note**: type `30min | Write documentation` in the box and press Enter.
+- **Drag a note into Doing** (or press ▶) to start its timer and Timewarrior tracking.
+  Only one note runs at a time; starting another pauses the first.
+- **Top panel**: the current note's countdown with pause/resume, **reset** (start the
+  countdown over at the full estimate, running or paused), **+5 min** and done.
+- **When the estimate is reached** you get a notification and the alarm; the note keeps
+  counting into overtime (in red) until you finish it.
+- **Drag a note into Done** (or press ✓) to stop tracking and mark the task completed.
+  Dragging it back out reopens the task.
+- The **⋮** menu on a note edits, resets, moves or deletes it. The trash button clears the
+  whole board (it asks first). The main menu imports a `tasks.txt`-style file, pulls
+  existing `+today` tasks from Taskwarrior, or clears the Done column.
+- Closing the window pauses the running note so Timewarrior doesn't track overnight.
+
 On Wayland, use GNOME's window menu → *Always on Top* to keep it above other windows.
+
+## Terminal timer
+
+```bash
+./start.sh
+```
+
+Runs whatever is in Doing first, then To Do from the top. Each note moves to Doing while
+it runs and to Done when its time is up, then the next one starts automatically, with a
+notification and the alarm at each change.
+
+| Key | Action |
+|-----|--------|
+| `p` | Pause / resume |
+| `d` | Done now, move on to the next note |
+| `+` | 5 more minutes |
+| `r` | Reset the timer to the full estimate |
+| `q` / Ctrl+C | Pause and quit (the note stays in Doing) |
+
+Use the board or the terminal timer at one time, not both at once, or you'll get two
+alarms for the same note.
+
+## Where things are stored
+
+- Notes: `~/.local/share/dayflow/board.json` (set `DAYFLOW_BOARD` to use another file).
+- Each note is a Taskwarrior task tagged `+dayflow`, completed when the note reaches Done.
+- Time is tracked in Timewarrior with the note's title and the `dayflow` tag
+  (`timew summary :week dayflow`).
 
 ## Dependencies
 
 Tested on **Ubuntu 25.10** (GNOME Shell 49).
 
 ```bash
-sudo apt install taskwarrior timewarrior libnotify-bin pulseaudio-utils zenity python3-pip jq
-pip install rich
+sudo apt install taskwarrior timewarrior libnotify-bin pulseaudio-utils \
+    python3-gi gir1.2-adw-1 fonts-comic-neue
+pip install rich      # for the terminal timer
 ```
+
+The board runs with the system Python (`/usr/bin/python3`), which has GTK 4 and
+libadwaita. Ubuntu doesn't ship Comic Sans, so the notes use Comic Neue.
 
 Configure Taskwarrior's estimate field (if not already set):
 
@@ -61,60 +113,6 @@ Configure Taskwarrior's estimate field (if not already set):
 task config uda.estimate.type duration
 task config uda.estimate.label estimate
 ```
-
-## Installation
-
-```bash
-git clone https://github.com/jkpierce/dayflow.git ~/dayflow
-cd ~/dayflow
-```
-
-## Usage
-
-### 1. Write your tasks
-
-Edit `tasks.txt`:
-
-```
-# Dayflow Task List
-# Format: estimate | task description
-
-30min | Write documentation
-1h    | Review pull requests
-15min | Check email
-```
-
-Supported estimates: `30min`, `1h`, `1h30min`, `1h30`, `90m`, `15min`, `30sec`, `10s`, `1.5h`, etc.
-A bare number means minutes. Lines that can't be parsed are reported and skipped.
-
-### 2. Run it
-
-```bash
-cd ~/dayflow
-./start.sh
-```
-
-### What happens
-
-1. A "Starting Dayflow" popup shows the first task
-2. Each task runs through its countdown on the live dashboard
-3. At each transition: a combined notification pops up (with sound) showing what finished and what's next
-4. After the last task: a quiet "Sequence Complete" popup appears
-
-### Keyboard controls (during a task)
-
-| Key | Action |
-|-----|--------|
-| `p` | Pause / resume the timer |
-| `q` / Ctrl+C | Abort the entire sequence |
-
-### What happens to Taskwarrior?
-
-- Each run first clears pending tasks that a previous Dayflow run added
-  (`+today +dayflow`); your other `+today` tasks are left alone
-- Tasks are marked **completed** as you finish them
-- Tracked time is saved in **Timewarrior** (`timew summary` to view)
-- No stale tasks left behind after a run
 
 ### Custom sounds
 

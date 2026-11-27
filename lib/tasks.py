@@ -26,6 +26,7 @@ def _task(*args, check=True):
             capture_output=True,
             text=True,
             timeout=15,
+            stdin=subprocess.DEVNULL,  # never hang on a confirmation prompt
         )
     except FileNotFoundError:
         raise TaskwarriorError("taskwarrior ('task') is not installed")
@@ -98,13 +99,3 @@ def modify_task(task_uuid, description=None, estimate_iso=None):
     if description:
         args += ["--", description]
     _task(*args, check=False)
-
-
-def clear_dayflow_today():
-    """Delete pending tasks that a previous Dayflow run added (+today +dayflow).
-
-    Only tasks Dayflow created are touched; other +today tasks are left alone.
-    """
-    result = _task("+today", f"+{DAYFLOW_TAG}", "status:pending", "export")
-    for t in json.loads(result.stdout or "[]"):
-        delete_task(t["uuid"])

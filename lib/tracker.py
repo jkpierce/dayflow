@@ -19,6 +19,7 @@ def start_tracking(task_description, *extra_tags):
     result = subprocess.run(
         cmd,
         capture_output=True,
+        stdin=subprocess.DEVNULL,  # never hang on a timew prompt
         text=True
     )
 
@@ -44,6 +45,7 @@ def stop_tracking():
     result = subprocess.run(
         cmd,
         capture_output=True,
+        stdin=subprocess.DEVNULL,  # never hang on a timew prompt
         text=True
     )
 
@@ -68,6 +70,7 @@ def get_active_tracking():
     result = subprocess.run(
         cmd,
         capture_output=True,
+        stdin=subprocess.DEVNULL,  # never hang on a timew prompt
         text=True
     )
 
@@ -94,6 +97,7 @@ def is_tracking():
     result = subprocess.run(
         cmd,
         capture_output=True,
+        stdin=subprocess.DEVNULL,  # never hang on a timew prompt
         text=True
     )
 
@@ -116,6 +120,7 @@ def get_current_elapsed():
     result = subprocess.run(
         cmd,
         capture_output=True,
+        stdin=subprocess.DEVNULL,  # never hang on a timew prompt
         text=True
     )
 

@@ -12,6 +12,34 @@ A task-timer that reads tasks from a text file, tracks them with **Taskwarrior**
 - **Auto-advance** — tasks run one after the other automatically
 - **Time tracking** — time is logged in Timewarrior
 
+## Dayflow Board (kanban + timer)
+
+A desktop window with three columns of post-it notes:
+**To Do** (pink) → **Doing** (yellow) → **Done** (blue).
+
+```bash
+./board.sh            # run it
+./install-board.sh    # optional: add "Dayflow Board" to the GNOME app grid
+```
+
+- **Add a note**: type `30min | Write documentation` in the box and press Enter
+  (no `|` and estimate means 25 minutes). Each note also becomes a Taskwarrior task tagged `+dayflow`.
+- **Drag a note into Doing** to start its timer and Timewarrior tracking. Only one
+  note runs at a time; starting another pauses the first. ▶ on a note does the same.
+- **When the estimate is reached** you get a notification and the alarm sound; the
+  note keeps counting into overtime (in red) until you finish it. `+5 min` gives it more time.
+- **Drag a note into Done** (or press ✓) to stop tracking and mark the task completed.
+  Dragging it back out of Done reopens the task.
+- The **⋮** menu on a note edits, moves, or deletes it. The header menu imports
+  `tasks.txt`, pulls existing `+today` tasks from Taskwarrior, or clears the Done column.
+- Closing the window pauses the running note so Timewarrior doesn't track overnight.
+  The board is saved in `~/.local/share/dayflow/board.json`.
+
+Needs GTK 4 + libadwaita for the system Python (preinstalled on Ubuntu 25.10;
+otherwise `sudo apt install python3-gi gir1.2-adw-1`). Ubuntu doesn't ship Comic Sans,
+so the notes use Comic Neue (`sudo apt install fonts-comic-neue`).
+On Wayland, use GNOME's window menu → *Always on Top* to keep it above other windows.
+
 ## Dependencies
 
 Tested on **Ubuntu 25.10** (GNOME Shell 49).
@@ -50,7 +78,8 @@ Edit `tasks.txt`:
 15min | Check email
 ```
 
-Supported estimates: `30min`, `1h`, `1h30min`, `15min`, `30sec`, `10s`, etc.
+Supported estimates: `30min`, `1h`, `1h30min`, `1h30`, `90m`, `15min`, `30sec`, `10s`, `1.5h`, etc.
+A bare number means minutes. Lines that can't be parsed are reported and skipped.
 
 ### 2. Run it
 
@@ -71,10 +100,12 @@ cd ~/dayflow
 | Key | Action |
 |-----|--------|
 | `p` | Pause / resume the timer |
-| `q` | Abort the entire sequence |
+| `q` / Ctrl+C | Abort the entire sequence |
 
 ### What happens to Taskwarrior?
 
+- Each run first clears pending tasks that a previous Dayflow run added
+  (`+today +dayflow`); your other `+today` tasks are left alone
 - Tasks are marked **completed** as you finish them
 - Tracked time is saved in **Timewarrior** (`timew summary` to view)
 - No stale tasks left behind after a run

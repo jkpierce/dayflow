@@ -1,5 +1,5 @@
+import re
 import time
-import signal
 import sys
 import select
 import termios
@@ -18,13 +18,6 @@ class DayflowAborted(Exception):
 paused = False
 pause_start_time = 0
 total_paused_duration = 0
-
-
-def signal_handler(sig, frame):
-    raise TimerInterrupted
-
-
-signal.signal(signal.SIGINT, signal_handler)
 
 
 def _check_keypress():
@@ -59,84 +52,102 @@ def restore_terminal(old):
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
+_UNITS = {
+    "d": 86400, "day": 86400, "days": 86400,
+    "h": 3600, "hr": 3600, "hrs": 3600, "hour": 3600, "hours": 3600,
+    "m": 60, "min": 60, "mins": 60, "minute": 60, "minutes": 60,
+    "s": 1, "sec": 1, "secs": 1, "second": 1, "seconds": 1,
+}
+
+_ISO_RE = re.compile(
+    r"p(?:(\d+)d)?(?:t(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?)?"
+)
+
+
 def parse_estimate(estimate_str):
     """
-    Convert Taskwarrior estimate strings into seconds.
+    Convert an estimate string into seconds.
 
-    Supports both ISO 8601 duration format (PT1M, PT30S, PT1H30M)
-    and legacy formats (30min, 90min, 1h, 2h, 1h30min, 30sec).
+    Accepts ISO 8601 durations as stored by Taskwarrior (PT1H30M, PT45S)
+    and human forms: 30min, 1h, 1h30min, 1h30, 90m, 10s, 30sec, 1.5h.
+    A bare number means minutes.
+
+    Raises ValueError for anything it cannot understand, instead of
+    silently returning 0 (which used to make a task end instantly).
     """
 
-    estimate_str = estimate_str.strip()
+    s = str(estimate_str).strip().lower().replace(" ", "")
 
-    # ISO 8601 duration format: PT1H30M, PT1M, PT30S, etc.
-    if estimate_str.startswith("P") or estimate_str.startswith("p"):
+    if not s:
+        raise ValueError("empty estimate")
 
-        s = estimate_str.upper()
+    if s.startswith("p"):
+        m = _ISO_RE.fullmatch(s)
+        if not m or s in ("p", "pt"):
+            raise ValueError(f"bad ISO duration: {estimate_str!r}")
+        d, h, mi, sec = m.groups()
+        return int(
+            int(d or 0) * 86400
+            + int(h or 0) * 3600
+            + int(mi or 0) * 60
+            + float(sec or 0)
+        )
 
-        # Remove the leading 'P' and 'T' prefix
-        if "T" in s:
-            s = s.split("T")[1]
+    if re.fullmatch(r"\d+(\.\d+)?", s):
+        return int(float(s) * 60)
+
+    parts = re.findall(r"(\d+(?:\.\d+)?)([a-z]*)", s)
+
+    if not parts or "".join(n + u for n, u in parts) != s:
+        raise ValueError(f"bad estimate: {estimate_str!r}")
+
+    total = 0.0
+    prev = None
+
+    for num, unit in parts:
+        if unit == "":
+            # "1h30" -> 30 minutes, "5m30" -> 30 seconds
+            factor = {3600: 60, 60: 1}.get(prev)
+            if factor is None:
+                raise ValueError(f"bad estimate: {estimate_str!r}")
+        elif unit in _UNITS:
+            factor = _UNITS[unit]
         else:
-            s = s[1:]  # shouldn't happen for durations
+            raise ValueError(f"unknown unit {unit!r} in {estimate_str!r}")
+        total += float(num) * factor
+        prev = factor
 
-        total_seconds = 0
-        num = ""
+    return int(total)
 
-        for ch in s:
 
-            if ch.isdigit():
-                num += ch
-            else:
-                if num:
+def to_iso_duration(seconds):
+    """Seconds -> ISO 8601 duration Taskwarrior understands (PT1H30M)."""
+    seconds = int(seconds)
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    out = "PT"
+    if h:
+        out += f"{h}H"
+    if m:
+        out += f"{m}M"
+    if s or out == "PT":
+        out += f"{s}S"
+    return out
 
-                    val = int(num)
 
-                    if ch == "H":
-                        total_seconds += val * 3600
-                    elif ch == "M":
-                        total_seconds += val * 60
-                    elif ch == "S":
-                        total_seconds += val
-
-                    num = ""
-
-        return total_seconds
-
-    # Legacy format handling
-    estimate_str = estimate_str.lower().strip()
-
-    total_seconds = 0
-
-    if "h" in estimate_str:
-
-        hours_part = estimate_str.split("h")[0]
-
-        if hours_part:
-            total_seconds += int(hours_part) * 3600
-
-        remainder = estimate_str.split("h")[1]
-
-        if "min" in remainder:
-
-            mins = remainder.replace("min", "")
-
-            if mins:
-                total_seconds += int(mins) * 60
-
-    elif "min" in estimate_str:
-
-        mins = estimate_str.replace("min", "")
-
-        total_seconds += int(mins) * 60
-
-    elif "sec" in estimate_str:
-
-        secs = estimate_str.replace("sec", "")
-
-        total_seconds += int(secs)
-
-    return total_seconds
+def human_duration(seconds):
+    """Seconds -> short label like 1h30m, 15m, 45s."""
+    seconds = int(seconds)
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    out = ""
+    if h:
+        out += f"{h}h"
+    if m:
+        out += f"{m}m"
+    if s or not out:
+        out += f"{s}s"
+    return out
 
 
 def format_seconds(seconds):
@@ -211,8 +222,8 @@ def countdown(duration_seconds, tick_callback=None):
 
             time.sleep(0.2)
 
-    except TimerInterrupted:
-        return False
+    except (TimerInterrupted, KeyboardInterrupt):
+        raise DayflowAborted
 
     return True
 

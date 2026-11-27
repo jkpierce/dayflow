@@ -1,7 +1,7 @@
 import subprocess
 
 
-def start_tracking(task_description):
+def start_tracking(task_description, *extra_tags):
     """
     Start Timewarrior tracking for a task.
     Stops any currently running timer first.
@@ -12,7 +12,8 @@ def start_tracking(task_description):
     cmd = [
         "timew",
         "start",
-        task_description
+        task_description,
+        *extra_tags
     ]
 
     result = subprocess.run(

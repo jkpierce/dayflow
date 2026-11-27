@@ -92,7 +92,7 @@ Remaining: {format_seconds(remaining)}
 def run_task(task, remaining_tasks, next_task, live):
     """Run a single task within an existing Live context."""
 
-    task_id = task["id"]
+    task_uuid = task["uuid"]
     description = task["description"]
     estimate = task["estimate"]
 
@@ -122,16 +122,11 @@ def run_task(task, remaining_tasks, next_task, live):
             )
         )
 
-    completed = countdown(
+    # Raises DayflowAborted on q / Ctrl+C; main() stops tracking.
+    countdown(
         duration_seconds,
         live_tick
     )
-
-    if not completed:
-
-        stop_tracking()
-
-        return
 
     # Single transition notification: done + what's next
     if next_task:
@@ -151,7 +146,7 @@ def run_task(task, remaining_tasks, next_task, live):
 
     stop_tracking()
 
-    mark_done(task_id)
+    mark_done(task_uuid)
 
 
 def main():

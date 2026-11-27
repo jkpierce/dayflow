@@ -1,0 +1,991 @@
+"""Dayflow Board: a three-column kanban board with Dayflow's task timer.
+
+    To Do  ->  Doing  ->  Done
+
+Drag a card into Doing and its timer starts (and Timewarrior starts
+tracking). Only one card runs at a time; starting another pauses the first.
+When a card reaches its estimate you get a notification and the alarm
+sound, and the card keeps counting into overtime until you drag it to
+Done, which marks the Taskwarrior task completed.
+
+Run with the system Python (it needs PyGObject / GTK 4 / libadwaita):
+    ./board.sh
+"""
+
+import json
+import os
+import queue
+import sys
+import threading
+import time
+import uuid as uuidlib
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
+
+from lib import notify, tasks, tracker  # noqa: E402
+from lib.tasklist import parse_line, parse_task_file  # noqa: E402
+from lib.timer import (  # noqa: E402
+    format_seconds,
+    human_duration,
+    parse_estimate,
+    to_iso_duration,
+)
+
+
+APP_ID = "io.github.jkpierce.DayflowBoard"
+DEFAULT_ESTIMATE = 25 * 60
+EXTEND_STEP = 5 * 60
+NOTE_SIZE = 200  # post-it notes are square, in pixels
+TIMEW_TAG = "dayflow"
+
+COLUMNS = [
+    ("todo", "To Do"),
+    ("doing", "Doing"),
+    ("done", "Done"),
+]
+
+STATE_PATH = Path(
+    os.environ.get(
+        "DAYFLOW_BOARD",
+        Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+        / "dayflow"
+        / "board.json",
+    )
+)
+
+
+CSS = """
+.column {
+    background-color: alpha(var(--window-fg-color), 0.04);
+    border-radius: 14px;
+    padding: 10px;
+    border: 2px solid transparent;
+    transition: border-color 150ms, background-color 150ms;
+}
+.column:drop(active) {
+    border-color: var(--accent-bg-color);
+    background-color: alpha(var(--accent-bg-color), 0.10);
+}
+.column-title { font-weight: 800; font-size: 1.05em; }
+.column-dot { min-width: 10px; min-height: 10px; border-radius: 5px; }
+.dot-todo  { background-color: var(--light-5, #9a9996); }
+.dot-doing { background-color: var(--accent-bg-color); }
+.dot-done  { background-color: var(--success-bg-color, #2ec27e); }
+
+/* Post-it notes: neon pink in To Do, yellow in Doing, blue in Done. */
+.kcard {
+    border-radius: 2px;
+    padding: 14px 14px 10px 14px;
+    color: #161616;
+    font-family: "Comic Sans MS", "Comic Neue", "Comic Sans", cursive;
+    font-weight: 700;
+    box-shadow: 0 8px 12px -6px alpha(black, 0.45), 0 1px 2px alpha(black, 0.25);
+    transition: transform 150ms ease-out, box-shadow 150ms;
+}
+.kcard.col-todo  { background-color: #ff7eb9; }
+.kcard.col-doing { background-color: #fff740; }
+.kcard.col-done  { background-color: #7afcff; }
+.kcard.tilt-0 { transform: rotate(-1.6deg); }
+.kcard.tilt-1 { transform: rotate(1.2deg); }
+.kcard.tilt-2 { transform: rotate(-0.6deg); }
+.kcard.tilt-3 { transform: rotate(2deg); }
+.kcard:hover {
+    transform: rotate(0deg) scale(1.03);
+    box-shadow: 0 14px 18px -8px alpha(black, 0.5), 0 1px 2px alpha(black, 0.25);
+}
+.kcard.running {
+    box-shadow: 0 0 0 4px #161616, 0 10px 16px -6px alpha(black, 0.5);
+}
+.kcard.dragging { opacity: 0.35; }
+.kcard label, .kcard button { color: #161616; }
+.kcard .card-title { font-size: 1.35em; font-weight: 700; }
+.kcard .card-meta { font-size: 0.95em; font-weight: 700; opacity: 0.75; }
+.kcard.done .card-title { text-decoration-line: line-through; opacity: 0.7; }
+.kcard button:hover { background-color: alpha(#161616, 0.12); }
+.kcard progressbar > trough { background-color: alpha(#161616, 0.15); min-height: 6px; border-radius: 3px; }
+.kcard progressbar > trough > progress { background-color: #161616; min-height: 6px; border-radius: 3px; }
+.kcard .overtime { color: #c00018; }
+.kcard progressbar.overtime > trough > progress { background-color: #c00018; }
+.overtime { color: var(--error-color, #e01b24); font-weight: 700; }
+progressbar.overtime > trough > progress { background-color: var(--error-bg-color, #e01b24); }
+
+.now {
+    background-color: alpha(var(--accent-bg-color), 0.10);
+    border-radius: 14px;
+    padding: 12px 16px;
+}
+.now.idle { background-color: alpha(var(--window-fg-color), 0.04); }
+.now-clock { font-size: 2.2em; font-weight: 800; }
+"""
+
+
+# ---------------------------------------------------------------------------
+# Background worker: Taskwarrior / Timewarrior / sound calls run here, in
+# order, so the window never freezes waiting on a subprocess.
+# ---------------------------------------------------------------------------
+
+class Worker:
+    def __init__(self, on_error):
+        self._q = queue.Queue()
+        self._on_error = on_error
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def submit(self, fn, *args):
+        self._q.put((fn, args))
+
+    def _run(self):
+        while True:
+            job = self._q.get()
+            if job is None:
+                return
+            fn, args = job
+            try:
+                fn(*args)
+            except Exception as e:  # report, never kill the worker
+                GLib.idle_add(self._on_error, str(e))
+
+    def shutdown(self, timeout=10):
+        self._q.put(None)
+        self._thread.join(timeout)
+
+
+def _play_alert(title, message):
+    try:
+        notify.alert(title, message, urgency="critical")
+    except Exception as e:
+        print(f"dayflow: alert failed: {e}", file=sys.stderr)
+
+
+# ---------------------------------------------------------------------------
+# Board model
+# ---------------------------------------------------------------------------
+
+class Board:
+    """Cards live in one ordered list; a column's order is their order here."""
+
+    def __init__(self, path):
+        self.path = path
+        self.cards = []
+        self.load()
+
+    def load(self):
+        try:
+            data = json.loads(self.path.read_text())
+            self.cards = data.get("cards", [])
+        except FileNotFoundError:
+            self.cards = []
+        except (OSError, ValueError) as e:
+            backup = self.path.with_suffix(f".broken-{int(time.time())}.json")
+            print(f"dayflow: could not read {self.path} ({e}); "
+                  f"moving it to {backup}", file=sys.stderr)
+            try:
+                self.path.rename(backup)
+            except OSError:
+                pass
+            self.cards = []
+
+    def save(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"version": 1, "cards": self.cards}, indent=2))
+        os.replace(tmp, self.path)
+
+    def get(self, card_id):
+        return next((c for c in self.cards if c["id"] == card_id), None)
+
+    def column(self, col):
+        return [c for c in self.cards if c["column"] == col]
+
+    def running(self):
+        return next((c for c in self.cards if c.get("running_since")), None)
+
+    @staticmethod
+    def elapsed(card, now=None):
+        spent = card.get("spent", 0.0)
+        if card.get("running_since"):
+            spent += (now or time.time()) - card["running_since"]
+        return max(0.0, spent)
+
+    @staticmethod
+    def target(card):
+        return card["estimate"] + card.get("extended", 0)
+
+    def place(self, card, col, index):
+        """Move card to column `col` at position `index` within that column."""
+        self.cards.remove(card)
+        card["column"] = col
+        others = self.column(col)
+        if index is None or index >= len(others):
+            if others:
+                pos = self.cards.index(others[-1]) + 1
+            else:
+                pos = len(self.cards)
+        else:
+            pos = self.cards.index(others[max(0, index)])
+        self.cards.insert(pos, card)
+
+
+def new_card(title, estimate, column="todo", task_uuid=None):
+    return {
+        "id": uuidlib.uuid4().hex,
+        "title": title,
+        "estimate": int(estimate),
+        "extended": 0,
+        "column": column,
+        "uuid": task_uuid,
+        "spent": 0.0,
+        "running_since": None,
+        "alerted": False,
+        "created": time.time(),
+        "done_at": None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Widgets
+# ---------------------------------------------------------------------------
+
+class CardWidget(Gtk.Box):
+    def __init__(self, win, card):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.win = win
+        self.card_id = card["id"]
+        self.add_css_class("kcard")
+        self.add_css_class(f"col-{card['column']}")
+        self.add_css_class(f"tilt-{int(card['id'][:4], 16) % 4}")
+        self.set_size_request(NOTE_SIZE, NOTE_SIZE)
+        self.set_halign(Gtk.Align.CENTER)
+        self.set_valign(Gtk.Align.START)
+        self.set_vexpand(False)  # stay square even when alone in a column
+
+        top = Gtk.Box(spacing=6)
+        self.title = Gtk.Label(
+            label=card["title"], xalign=0, yalign=0, wrap=True, hexpand=True,
+            wrap_mode=2,  # WORD_CHAR
+            max_width_chars=1,  # wrap to the note's width, don't widen it
+            lines=6, ellipsize=3,  # Pango.EllipsizeMode.END
+        )
+        top.set_vexpand(True)
+        self.title.add_css_class("card-title")
+        top.append(self.title)
+
+        menu = Gio.Menu()
+        menu.append("Edit…", f"win.card-edit::{card['id']}")
+        if card["column"] != "todo":
+            menu.append("Move to To Do", f"win.card-move::{card['id']}:todo")
+        if card["column"] != "doing":
+            menu.append("Move to Doing", f"win.card-move::{card['id']}:doing")
+        if card["column"] != "done":
+            menu.append("Move to Done", f"win.card-move::{card['id']}:done")
+        menu.append("Delete…", f"win.card-delete::{card['id']}")
+        more = Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu,
+                              valign=Gtk.Align.START, tooltip_text="Card actions")
+        more.add_css_class("flat")
+        more.add_css_class("circular")
+        top.append(more)
+        self.append(top)
+
+        bottom = Gtk.Box(spacing=6)
+        self.meta = Gtk.Label(xalign=0, hexpand=True, wrap=True,
+                              max_width_chars=1)
+        self.meta.add_css_class("card-meta")
+        bottom.append(self.meta)
+
+        self.play = None
+        if card["column"] in ("todo", "doing"):
+            self.play = Gtk.Button()
+            self.play.add_css_class("flat")
+            self.play.add_css_class("circular")
+            self.play.connect("clicked", lambda *_: win.toggle(self.card_id))
+            bottom.append(self.play)
+        if card["column"] == "doing":
+            done = Gtk.Button(icon_name="object-select-symbolic",
+                              tooltip_text="Mark done")
+            done.add_css_class("flat")
+            done.add_css_class("circular")
+            done.connect("clicked", lambda *_: win.move(self.card_id, "done"))
+            bottom.append(done)
+        self.append(bottom)
+
+        self.progress = Gtk.ProgressBar()
+        self.progress.set_visible(card["column"] == "doing")
+        self.append(self.progress)
+
+        if card["column"] == "done":
+            self.add_css_class("done")
+
+        # Drag source
+        drag = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+        drag.connect("prepare", self._on_prepare)
+        drag.connect("drag-begin", self._on_drag_begin)
+        drag.connect("drag-end", self._on_drag_end)
+        self.add_controller(drag)
+
+        self.refresh(card)
+
+    def _on_prepare(self, source, x, y):
+        self._hot = (x, y)
+        return Gdk.ContentProvider.new_for_value(self.card_id)
+
+    def _on_drag_begin(self, source, drag):
+        x, y = getattr(self, "_hot", (0, 0))
+        source.set_icon(Gtk.WidgetPaintable.new(self), int(x), int(y))
+        self.add_css_class("dragging")
+
+    def _on_drag_end(self, source, drag, delete_data):
+        self.remove_css_class("dragging")
+
+    def refresh(self, card, now=None):
+        elapsed = Board.elapsed(card, now)
+        target = Board.target(card)
+        running = bool(card.get("running_since"))
+        over = elapsed > target
+
+        if running:
+            self.add_css_class("running")
+        else:
+            self.remove_css_class("running")
+
+        est = human_duration(card["estimate"])
+        if card.get("extended"):
+            est += f" +{human_duration(card['extended'])}"
+
+        if card["column"] == "done":
+            if elapsed:
+                text = f"took {human_duration(elapsed)} · est {est}"
+            else:
+                text = f"est {est}"
+        elif elapsed or running:
+            if over:
+                text = f"+{format_seconds(int(elapsed - target))} over · est {est}"
+            else:
+                text = f"{format_seconds(int(target - elapsed))} left · est {est}"
+        else:
+            text = f"est {est}"
+        self.meta.set_label(text)
+
+        if over and card["column"] != "done":
+            self.meta.add_css_class("overtime")
+            self.progress.add_css_class("overtime")
+        else:
+            self.meta.remove_css_class("overtime")
+            self.progress.remove_css_class("overtime")
+
+        self.progress.set_fraction(min(1.0, elapsed / target) if target else 1.0)
+
+        if self.play:
+            if running:
+                self.play.set_icon_name("media-playback-pause-symbolic")
+                self.play.set_tooltip_text("Pause")
+            else:
+                self.play.set_icon_name("media-playback-start-symbolic")
+                self.play.set_tooltip_text("Start" if card["column"] == "todo"
+                                           else "Resume")
+
+
+class Column(Gtk.Box):
+    def __init__(self, win, col, title):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8,
+                         hexpand=True)
+        self.win = win
+        self.col = col
+        self.add_css_class("column")
+
+        head = Gtk.Box(spacing=8, margin_start=4, margin_end=4)
+        head.set_size_request(-1, 34)
+        dot = Gtk.Box(valign=Gtk.Align.CENTER)
+        dot.add_css_class("column-dot")
+        dot.add_css_class(f"dot-{col}")
+        head.append(dot)
+        label = Gtk.Label(label=title, xalign=0)
+        label.add_css_class("column-title")
+        head.append(label)
+        self.summary = Gtk.Label(xalign=1, hexpand=True)
+        self.summary.add_css_class("dim-label")
+        self.summary.add_css_class("numeric")
+        head.append(self.summary)
+        if col == "done":
+            clear = Gtk.Button(icon_name="edit-clear-all-symbolic",
+                               tooltip_text="Clear Done cards from the board "
+                                            "(they stay completed in Taskwarrior)")
+            clear.add_css_class("flat")
+            clear.add_css_class("circular")
+            clear.connect("clicked", lambda *_: win.clear_done())
+            head.append(clear)
+        self.append(head)
+
+        self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14,
+                            margin_top=6, margin_bottom=12)
+        self.placeholder = Gtk.Label(
+            label={"todo": "Add a card above",
+                   "doing": "Drag a card here to start its timer",
+                   "done": "Drag finished cards here"}[col],
+            wrap=True, justify=Gtk.Justification.CENTER,
+            margin_top=24, margin_bottom=24,
+        )
+        self.placeholder.add_css_class("dim-label")
+        scroller = Gtk.ScrolledWindow(vexpand=True,
+                                      hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroller.set_child(self.list)
+        self.append(scroller)
+
+        drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        drop.connect("drop", self._on_drop)
+        self.add_controller(drop)
+
+    def _on_drop(self, target, card_id, x, y):
+        index = 0
+        for child in self._card_children():
+            if child.card_id == card_id:
+                continue
+            ok, rect = child.compute_bounds(self)
+            if ok and y < rect.origin.y + rect.size.height / 2:
+                break
+            index += 1
+        # Rebuild after the drag has finished, not inside the drop handler.
+        GLib.idle_add(self.win.move, card_id, self.col, index)
+        return True
+
+    def _card_children(self):
+        child = self.list.get_first_child()
+        while child:
+            if isinstance(child, CardWidget):
+                yield child
+            child = child.get_next_sibling()
+
+    def set_cards(self, cards, widgets):
+        while (child := self.list.get_first_child()):
+            self.list.remove(child)
+        if not cards:
+            self.list.append(self.placeholder)
+        for card in cards:
+            w = CardWidget(self.win, card)
+            widgets[card["id"]] = w
+            self.list.append(w)
+        total = sum(c["estimate"] for c in cards)
+        self.summary.set_label(
+            f"{len(cards)} · {human_duration(total)}" if cards else ""
+        )
+
+
+class NowPanel(Gtk.Box):
+    """The big 'what am I doing right now' strip above the board."""
+
+    def __init__(self, win):
+        super().__init__(spacing=16)
+        self.win = win
+        self.add_css_class("now")
+
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True,
+                       valign=Gtk.Align.CENTER, spacing=4)
+        self.caption = Gtk.Label(xalign=0)
+        self.caption.add_css_class("caption-heading")
+        self.caption.add_css_class("dim-label")
+        self.title = Gtk.Label(xalign=0, wrap=True)
+        self.title.add_css_class("title-3")
+        self.progress = Gtk.ProgressBar(margin_top=4)
+        text.append(self.caption)
+        text.append(self.title)
+        text.append(self.progress)
+        self.append(text)
+
+        self.clock = Gtk.Label(valign=Gtk.Align.CENTER)
+        self.clock.add_css_class("now-clock")
+        self.clock.add_css_class("numeric")
+        self.append(self.clock)
+
+        buttons = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        self.play = Gtk.Button()
+        self.play.add_css_class("circular")
+        self.play.add_css_class("suggested-action")
+        self.play.connect("clicked", lambda *_: self._act("toggle"))
+        self.extend = Gtk.Button(label="+5 min",
+                                 tooltip_text="Give this card 5 more minutes")
+        self.extend.add_css_class("pill")
+        self.extend.connect("clicked", lambda *_: self._act("extend"))
+        self.done = Gtk.Button(icon_name="object-select-symbolic",
+                               tooltip_text="Mark done")
+        self.done.add_css_class("circular")
+        self.done.connect("clicked", lambda *_: self._act("done"))
+        for b in (self.play, self.extend, self.done):
+            buttons.append(b)
+        self.append(buttons)
+
+        self.card_id = None
+
+    def _act(self, what):
+        if not self.card_id:
+            nxt = self.win.board.column("todo")
+            if what == "toggle" and nxt:
+                self.win.move(nxt[0]["id"], "doing")
+            return
+        if what == "toggle":
+            self.win.toggle(self.card_id)
+        elif what == "extend":
+            self.win.extend(self.card_id)
+        elif what == "done":
+            self.win.move(self.card_id, "done")
+
+    def refresh(self, board, now=None):
+        card = board.running() or next(iter(board.column("doing")), None)
+        self.card_id = card["id"] if card else None
+
+        if not card:
+            self.add_css_class("idle")
+            nxt = board.column("todo")
+            self.caption.set_label("NOTHING RUNNING")
+            if nxt:
+                self.title.set_label(f"Up next: {nxt[0]['title']}")
+                self.play.set_sensitive(True)
+                self.play.set_tooltip_text("Start the next card")
+            else:
+                self.title.set_label("Add a card, then drag it into Doing")
+                self.play.set_sensitive(False)
+            self.play.set_icon_name("media-playback-start-symbolic")
+            self.clock.set_label("")
+            self.progress.set_visible(False)
+            self.extend.set_visible(False)
+            self.done.set_visible(False)
+            return
+
+        self.remove_css_class("idle")
+        running = bool(card.get("running_since"))
+        elapsed = Board.elapsed(card, now)
+        target = Board.target(card)
+        over = elapsed > target
+
+        self.caption.set_label("NOW" if running else "PAUSED")
+        self.title.set_label(card["title"])
+        self.play.set_sensitive(True)
+        self.play.set_icon_name("media-playback-pause-symbolic" if running
+                                else "media-playback-start-symbolic")
+        self.play.set_tooltip_text("Pause" if running else "Resume")
+        if over:
+            self.clock.set_label("+" + format_seconds(int(elapsed - target)))
+            self.clock.add_css_class("overtime")
+            self.progress.add_css_class("overtime")
+        else:
+            self.clock.set_label(format_seconds(int(target - elapsed)))
+            self.clock.remove_css_class("overtime")
+            self.progress.remove_css_class("overtime")
+        self.progress.set_visible(True)
+        self.progress.set_fraction(min(1.0, elapsed / target) if target else 1.0)
+        self.extend.set_visible(True)
+        self.done.set_visible(True)
+
+
+# ---------------------------------------------------------------------------
+# Window
+# ---------------------------------------------------------------------------
+
+class BoardWindow(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Dayflow Board")
+        self.set_default_size(1000, 680)
+        self.set_size_request(720, 480)
+
+        self.board = Board(STATE_PATH)
+        self.worker = Worker(self.show_error)
+        self.widgets = {}
+        self._last_save = time.time()
+
+        self.toasts = Adw.ToastOverlay()
+        view = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+
+        menu = Gio.Menu()
+        menu.append("Import tasks.txt…", "win.import-file")
+        menu.append("Pull +today tasks from Taskwarrior", "win.pull-today")
+        menu.append("Clear Done column", "win.clear-done")
+        menu.append("Open board file location", "win.open-folder")
+        header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic",
+                                       menu_model=menu, tooltip_text="Menu"))
+        view.add_top_bar(header)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                       margin_top=6, margin_bottom=12,
+                       margin_start=12, margin_end=12)
+
+        self.now = NowPanel(self)
+        body.append(self.now)
+
+        add_row = Gtk.Box(spacing=6)
+        self.entry = Gtk.Entry(
+            hexpand=True,
+            placeholder_text="30min | Write documentation   (no estimate = 25min)",
+        )
+        self.entry.connect("activate", lambda *_: self.add_from_entry())
+        add_btn = Gtk.Button(label="Add", tooltip_text="Add card to To Do")
+        add_btn.add_css_class("suggested-action")
+        add_btn.connect("clicked", lambda *_: self.add_from_entry())
+        add_row.append(self.entry)
+        add_row.append(add_btn)
+        body.append(add_row)
+
+        cols = Gtk.Box(spacing=12, homogeneous=True, vexpand=True)
+        self.columns = {}
+        for key, title in COLUMNS:
+            c = Column(self, key, title)
+            self.columns[key] = c
+            cols.append(c)
+        body.append(cols)
+
+        view.set_content(body)
+        self.toasts.set_child(view)
+        self.set_content(self.toasts)
+
+        self._install_actions()
+        self.connect("close-request", self._on_close)
+
+        self.render()
+        GLib.timeout_add(1000, self._tick)
+
+    # ----- actions -------------------------------------------------------
+
+    def _install_actions(self):
+        def add(name, cb, param=None):
+            a = Gio.SimpleAction.new(name, GLib.VariantType.new(param) if param else None)
+            a.connect("activate", cb)
+            self.add_action(a)
+
+        add("card-edit", lambda a, p: self.edit_dialog(p.get_string()), "s")
+        add("card-delete", lambda a, p: self.delete_dialog(p.get_string()), "s")
+        add("card-move", lambda a, p: self.move(*p.get_string().split(":")), "s")
+        add("import-file", lambda *_: self.import_dialog())
+        add("pull-today", lambda *_: self.pull_today())
+        add("clear-done", lambda *_: self.clear_done())
+        add("open-folder", lambda *_: Gtk.FileLauncher.new(
+            Gio.File.new_for_path(str(STATE_PATH.parent))).launch(self, None, None))
+
+    # ----- rendering -----------------------------------------------------
+
+    def render(self):
+        self.widgets = {}
+        for key, column in self.columns.items():
+            column.set_cards(self.board.column(key), self.widgets)
+        self.now.refresh(self.board)
+        running = self.board.running()
+        self.set_title(f"▶ {running['title']} — Dayflow" if running
+                       else "Dayflow Board")
+
+    def _tick(self):
+        now = time.time()
+        card = self.board.running()
+        if card:
+            w = self.widgets.get(card["id"])
+            if w:
+                w.refresh(card, now)
+            if not card.get("alerted") and Board.elapsed(card, now) >= Board.target(card):
+                card["alerted"] = True
+                self._alert_time_up(card)
+                self.save()
+            if now - self._last_save > 15:
+                self.save()
+        self.now.refresh(self.board, now)
+        return True
+
+    def _alert_time_up(self, card):
+        nxt = self.board.column("todo")
+        msg = f"{card['title']} reached its {human_duration(Board.target(card))} estimate."
+        msg += f"\n\n→ Next: {nxt[0]['title']}" if nxt else "\n\nNothing left in To Do."
+        threading.Thread(target=_play_alert, args=("Time's up", msg),
+                         daemon=True).start()
+
+    def save(self):
+        try:
+            self.board.save()
+            self._last_save = time.time()
+        except OSError as e:
+            self.show_error(f"Could not save board: {e}")
+
+    def show_error(self, text):
+        print(f"dayflow: {text}", file=sys.stderr)
+        self.toast(text.splitlines()[0][:160] if text else "Error")
+        return False
+
+    def toast(self, text, timeout=4):
+        self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text),
+                                        timeout=timeout))
+
+    # ----- timer / tracking ---------------------------------------------
+
+    def _pause(self, card, stop_timew=True):
+        if not card.get("running_since"):
+            return
+        card["spent"] = Board.elapsed(card)
+        card["running_since"] = None
+        if stop_timew:
+            self.worker.submit(tracker.stop_tracking)
+
+    def _start(self, card):
+        current = self.board.running()
+        if current is card:
+            return
+        if current:
+            self._pause(current, stop_timew=False)  # timew start replaces it
+        card["running_since"] = time.time()
+        if Board.elapsed(card) < Board.target(card):
+            card["alerted"] = False
+        self.worker.submit(tracker.start_tracking, card["title"], TIMEW_TAG)
+
+    def toggle(self, card_id):
+        card = self.board.get(card_id)
+        if not card:
+            return
+        if card.get("running_since"):
+            self._pause(card)
+            self._commit()
+        elif card["column"] != "doing":
+            self.move(card_id, "doing")
+        else:
+            self._start(card)
+            self._commit()
+
+    def extend(self, card_id):
+        card = self.board.get(card_id)
+        if not card:
+            return
+        card["extended"] = card.get("extended", 0) + EXTEND_STEP
+        if Board.elapsed(card) < Board.target(card):
+            card["alerted"] = False
+        self._commit()
+
+    def move(self, card_id, col, index=None):
+        card = self.board.get(card_id)
+        if not card or col not in self.columns:
+            return False
+        old = card["column"]
+        self.board.place(card, col, index)
+
+        if col != old:
+            if col == "doing":
+                self._start(card)
+            else:
+                self._pause(card)
+
+            if col == "done":
+                card["done_at"] = time.time()
+                self.worker.submit(self._tw, tasks.mark_done, card)
+                nxt = self.board.column("todo")
+                if nxt and not self.board.running():
+                    self.toast(f"Done: {card['title']} · next up: {nxt[0]['title']}")
+            elif old == "done":
+                card["done_at"] = None
+                self.worker.submit(self._tw, tasks.mark_pending, card)
+
+        self._commit()
+        return False  # also used as a GLib.idle_add callback
+
+    def _commit(self):
+        self.save()
+        self.render()
+
+    @staticmethod
+    def _tw(fn, card, *args):
+        """Run a Taskwarrior call for a card once its task UUID exists."""
+        if card.get("uuid"):
+            fn(card["uuid"], *args)
+
+    # ----- adding / editing ---------------------------------------------
+
+    def _parse_entry(self, text):
+        text = text.strip()
+        if not text:
+            raise ValueError("type a card title")
+        if "|" in text:
+            return parse_line(text)
+        return DEFAULT_ESTIMATE, text
+
+    def add_from_entry(self):
+        try:
+            seconds, title = self._parse_entry(self.entry.get_text())
+        except ValueError as e:
+            self.toast(f"Couldn't add card: {e}")
+            return
+        self.entry.set_text("")
+        self.add_cards([(seconds, title)])
+
+    def add_cards(self, items):
+        for seconds, title in items:
+            card = new_card(title, seconds)
+            self.board.cards.append(card)
+            self.board.place(card, "todo", None)
+            self.worker.submit(self._create_task, card)
+        self._commit()
+
+    def _create_task(self, card):
+        # Runs on the worker thread. Setting the uuid here (not via idle_add)
+        # means later queued jobs for this card already see it.
+        card["uuid"] = tasks.add_task(card["title"], to_iso_duration(card["estimate"]))
+        if card["column"] == "done":
+            tasks.mark_done(card["uuid"])
+        GLib.idle_add(self.save)
+
+    def edit_dialog(self, card_id):
+        card = self.board.get(card_id)
+        if not card:
+            return
+        entry = Gtk.Entry(text=f"{human_duration(card['estimate'])} | {card['title']}",
+                          activates_default=True)
+        dlg = Adw.AlertDialog(heading="Edit card",
+                              body="Format: estimate | title")
+        dlg.set_extra_child(entry)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("save", "Save")
+        dlg.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("save")
+
+        def on_response(d, response):
+            if response != "save":
+                return
+            try:
+                seconds, title = self._parse_entry(entry.get_text())
+            except ValueError as e:
+                self.toast(f"Not saved: {e}")
+                return
+            card["title"], card["estimate"] = title, seconds
+            if Board.elapsed(card) < Board.target(card):
+                card["alerted"] = False
+            self.worker.submit(self._tw, tasks.modify_task, card, title,
+                               to_iso_duration(seconds))
+            self._commit()
+
+        dlg.connect("response", on_response)
+        dlg.present(self)
+
+    def delete_dialog(self, card_id):
+        card = self.board.get(card_id)
+        if not card:
+            return
+        if card["column"] == "done":
+            body = "Removes the card from the board. The task stays completed in Taskwarrior."
+        else:
+            body = "Removes the card and deletes its Taskwarrior task. Time already tracked in Timewarrior is kept."
+        dlg = Adw.AlertDialog(heading=f"Delete “{card['title']}”?", body=body)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("delete", "Delete")
+        dlg.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+
+        def on_response(d, response):
+            if response != "delete":
+                return
+            self._pause(card)
+            if card["column"] != "done":
+                self.worker.submit(self._tw, tasks.delete_task, card)
+            self.board.cards.remove(card)
+            self._commit()
+
+        dlg.connect("response", on_response)
+        dlg.present(self)
+
+    def clear_done(self):
+        done = self.board.column("done")
+        if not done:
+            return
+        for c in done:
+            self.board.cards.remove(c)
+        self._commit()
+        self.toast(f"Cleared {len(done)} done card{'s' if len(done) != 1 else ''}")
+
+    # ----- import --------------------------------------------------------
+
+    def import_dialog(self):
+        dlg = Gtk.FileDialog(title="Import tasks.txt")
+        default = Path(__file__).resolve().parent.parent / "tasks.txt"
+        if default.exists():
+            dlg.set_initial_file(Gio.File.new_for_path(str(default)))
+
+        def done(d, result):
+            try:
+                f = d.open_finish(result)
+            except GLib.Error:
+                return  # cancelled
+            items, problems = parse_task_file(f.get_path())
+            self.add_cards(items)
+            msg = f"Imported {len(items)} card{'s' if len(items) != 1 else ''}"
+            if problems:
+                msg += f", skipped {len(problems)} bad line{'s' if len(problems) != 1 else ''}"
+                for n, line, reason in problems:
+                    print(f"dayflow: skipped line {n}: {line!r} ({reason})", file=sys.stderr)
+            self.toast(msg)
+
+        dlg.open(self, None, done)
+
+    def pull_today(self):
+        def fetch():
+            found = tasks.get_pending_tasks()
+            GLib.idle_add(self._add_pulled, found)
+
+        self.worker.submit(fetch)
+
+    def _add_pulled(self, found):
+        known = {c.get("uuid") for c in self.board.cards}
+        added = 0
+        for t in found:
+            if t["uuid"] in known:
+                continue
+            try:
+                seconds = parse_estimate(t["estimate"]) or DEFAULT_ESTIMATE
+            except ValueError:
+                seconds = DEFAULT_ESTIMATE
+            card = new_card(t["description"], seconds, task_uuid=t["uuid"])
+            self.board.cards.append(card)
+            self.board.place(card, "todo", None)
+            added += 1
+        self._commit()
+        self.toast(f"Pulled {added} new +today task{'s' if added != 1 else ''}"
+                   if added else "No new +today tasks")
+        return False
+
+    # ----- shutdown -----------------------------------------------------
+
+    def _on_close(self, *_):
+        # Pause on close so Timewarrior doesn't keep tracking overnight.
+        card = self.board.running()
+        if card:
+            self._pause(card)
+        self.save()
+        self.worker.shutdown()
+        return False
+
+
+class BoardApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID,
+                         flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        self.connect("activate", self._on_activate)
+        quit_action = Gio.SimpleAction.new("quit", None)
+        quit_action.connect("activate", lambda *_: self._quit())
+        self.add_action(quit_action)
+        self.set_accels_for_action("app.quit", ["<Ctrl>q"])
+        self.set_accels_for_action("window.close", ["<Ctrl>w"])
+
+    def _quit(self):
+        for w in self.get_windows():
+            w.close()
+
+    def _on_activate(self, app):
+        win = self.get_active_window()
+        if not win:
+            provider = Gtk.CssProvider()
+            provider.load_from_string(CSS)
+            Gtk.StyleContext.add_provider_for_display(
+                Gdk.Display.get_default(), provider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            win = BoardWindow(self)
+        win.present()
+
+
+def main():
+    return BoardApp().run(sys.argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

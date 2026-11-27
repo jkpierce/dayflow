@@ -15,6 +15,7 @@ Run with the system Python (it needs PyGObject / GTK 4 / libadwaita):
 import json
 import os
 import queue
+import random
 import sys
 import threading
 import time
@@ -37,10 +38,18 @@ from lib.timer import (  # noqa: E402
 )
 
 
-APP_ID = "io.github.jkpierce.DayflowBoard"
+# DAYFLOW_APP_ID lets a second, separate board run (e.g. for testing).
+APP_ID = os.environ.get("DAYFLOW_APP_ID", "io.github.jkpierce.DayflowBoard")
 DEFAULT_ESTIMATE = 25 * 60
 EXTEND_STEP = 5 * 60
-NOTE_SIZE = 200  # post-it notes are square, in pixels
+# Notes are square. They stay big in a single stack and shrink into more
+# notes per row only when a column gets too full to show them all.
+NOTE_MAX = 200  # px, roomy column
+NOTE_MIN = 72  # px, never smaller than this (the column scrolls instead)
+NOTE_MAX_PER_ROW = 4
+NOTE_GAP = 8
+MAX_TILT = 12  # in quarter degrees: notes tilt up to +/-3 degrees
+MAX_SHIFT = 6  # pixels a note may sit off its grid spot
 TIMEW_TAG = "dayflow"
 
 COLUMNS = [
@@ -80,7 +89,7 @@ CSS = """
 /* Post-it notes: neon pink in To Do, yellow in Doing, blue in Done. */
 .kcard {
     border-radius: 2px;
-    padding: 14px 14px 10px 14px;
+    padding: 7px 6px 5px 8px;
     color: #161616;
     font-family: "Comic Sans MS", "Comic Neue", "Comic Sans", cursive;
     font-weight: 700;
@@ -90,25 +99,34 @@ CSS = """
 .kcard.col-todo  { background-color: #ff7eb9; }
 .kcard.col-doing { background-color: #fff740; }
 .kcard.col-done  { background-color: #7afcff; }
-.kcard.tilt-0 { transform: rotate(-1.6deg); }
-.kcard.tilt-1 { transform: rotate(1.2deg); }
-.kcard.tilt-2 { transform: rotate(-0.6deg); }
-.kcard.tilt-3 { transform: rotate(2deg); }
+@TILT_RULES@
 .kcard:hover {
     transform: rotate(0deg) scale(1.03);
     box-shadow: 0 14px 18px -8px alpha(black, 0.5), 0 1px 2px alpha(black, 0.25);
 }
 .kcard.running {
-    box-shadow: 0 0 0 4px #161616, 0 10px 16px -6px alpha(black, 0.5);
+    box-shadow: 0 0 0 3px #161616, 0 8px 12px -6px alpha(black, 0.5);
 }
 .kcard.dragging { opacity: 0.35; }
 .kcard label, .kcard button { color: #161616; }
-.kcard .card-title { font-size: 1.35em; font-weight: 700; }
-.kcard .card-meta { font-size: 0.95em; font-weight: 700; opacity: 0.75; }
+.kcard .card-title { font-size: 0.95em; font-weight: 700; }
+.kcard .card-meta { font-size: 0.75em; font-weight: 700; opacity: 0.8; }
+.kcard button { min-width: 18px; min-height: 18px; padding: 0; margin: 0; }
+.kcard button image { -gtk-icon-size: 11px; }
+.kcard.note-medium { padding: 10px 8px 7px 10px; }
+.kcard.note-medium .card-title { font-size: 1.1em; }
+.kcard.note-medium .card-meta { font-size: 0.85em; }
+.kcard.note-medium button { min-width: 22px; min-height: 22px; }
+.kcard.note-medium button image { -gtk-icon-size: 13px; }
+.kcard.note-big { padding: 14px 12px 10px 14px; }
+.kcard.note-big .card-title { font-size: 1.35em; }
+.kcard.note-big .card-meta { font-size: 0.95em; }
+.kcard.note-big button { min-width: 28px; min-height: 28px; }
+.kcard.note-big button image { -gtk-icon-size: 16px; }
 .kcard.done .card-title { text-decoration-line: line-through; opacity: 0.7; }
 .kcard button:hover { background-color: alpha(#161616, 0.12); }
-.kcard progressbar > trough { background-color: alpha(#161616, 0.15); min-height: 6px; border-radius: 3px; }
-.kcard progressbar > trough > progress { background-color: #161616; min-height: 6px; border-radius: 3px; }
+.kcard progressbar > trough { background-color: alpha(#161616, 0.15); min-height: 4px; border-radius: 2px; }
+.kcard progressbar > trough > progress { background-color: #161616; min-height: 4px; border-radius: 2px; }
 .kcard .overtime { color: #c00018; }
 .kcard progressbar.overtime > trough > progress { background-color: #c00018; }
 .overtime { color: var(--error-color, #e01b24); font-weight: 700; }
@@ -122,6 +140,12 @@ progressbar.overtime > trough > progress { background-color: var(--error-bg-colo
 .now.idle { background-color: alpha(var(--window-fg-color), 0.04); }
 .now-clock { font-size: 2.2em; font-weight: 800; }
 """
+
+
+CSS = CSS.replace("@TILT_RULES@", "\n".join(
+    f".kcard.tilt-{i + MAX_TILT} {{ transform: rotate({i * 0.25}deg); }}"
+    for i in range(-MAX_TILT, MAX_TILT + 1)
+))
 
 
 # ---------------------------------------------------------------------------
@@ -244,6 +268,16 @@ def new_card(title, estimate, column="todo", task_uuid=None):
         "alerted": False,
         "created": time.time(),
         "done_at": None,
+        **random_pose(),
+    }
+
+
+def random_pose():
+    """A fresh slightly-off angle and offset, so notes look hand-placed."""
+    return {
+        "tilt": random.randint(-MAX_TILT, MAX_TILT),
+        "dx": random.randint(0, MAX_SHIFT),
+        "dy": random.randint(0, MAX_SHIFT),
     }
 
 
@@ -251,29 +285,44 @@ def new_card(title, estimate, column="todo", task_uuid=None):
 # Widgets
 # ---------------------------------------------------------------------------
 
+def short_clock(seconds):
+    """MM:SS under an hour, H:MM:SS above; fits on a small note."""
+    seconds = int(seconds)
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02}:{s:02}" if h else f"{m:02}:{s:02}"
+
+
 class CardWidget(Gtk.Box):
     def __init__(self, win, card):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         self.win = win
         self.card_id = card["id"]
         self.add_css_class("kcard")
         self.add_css_class(f"col-{card['column']}")
-        self.add_css_class(f"tilt-{int(card['id'][:4], 16) % 4}")
-        self.set_size_request(NOTE_SIZE, NOTE_SIZE)
-        self.set_halign(Gtk.Align.CENTER)
+        if "tilt" not in card:  # boards saved before notes had a pose
+            card.update(random_pose())
+        self.add_css_class(f"tilt-{card['tilt'] + MAX_TILT}")
+        self.set_halign(Gtk.Align.START)
         self.set_valign(Gtk.Align.START)
+        # Shift off the grid spot; the opposite margins keep cells equal size.
+        self.set_margin_start(card["dx"])
+        self.set_margin_end(MAX_SHIFT - card["dx"])
+        self.set_margin_top(card["dy"])
+        self.set_margin_bottom(MAX_SHIFT - card["dy"])
         self.set_vexpand(False)  # stay square even when alone in a column
 
-        top = Gtk.Box(spacing=6)
+        top = Gtk.Box(spacing=2)
         self.title = Gtk.Label(
             label=card["title"], xalign=0, yalign=0, wrap=True, hexpand=True,
             wrap_mode=2,  # WORD_CHAR
             max_width_chars=1,  # wrap to the note's width, don't widen it
-            lines=6, ellipsize=3,  # Pango.EllipsizeMode.END
+            lines=3, ellipsize=3,  # Pango.EllipsizeMode.END
         )
         top.set_vexpand(True)
         self.title.add_css_class("card-title")
         top.append(self.title)
+        self.set_note_size(NOTE_MAX)
 
         menu = Gio.Menu()
         menu.append("Edit…", f"win.card-edit::{card['id']}")
@@ -291,9 +340,9 @@ class CardWidget(Gtk.Box):
         top.append(more)
         self.append(top)
 
-        bottom = Gtk.Box(spacing=6)
-        self.meta = Gtk.Label(xalign=0, hexpand=True, wrap=True,
-                              max_width_chars=1)
+        bottom = Gtk.Box(spacing=2)
+        self.meta = Gtk.Label(xalign=0, hexpand=True, max_width_chars=1,
+                              ellipsize=3)
         self.meta.add_css_class("card-meta")
         bottom.append(self.meta)
 
@@ -329,6 +378,16 @@ class CardWidget(Gtk.Box):
 
         self.refresh(card)
 
+    def set_note_size(self, size):
+        self.set_size_request(size, size)
+        tier = "big" if size >= 160 else "medium" if size >= 110 else "small"
+        for t in ("big", "medium", "small"):
+            if t == tier:
+                self.add_css_class(f"note-{t}")
+            else:
+                self.remove_css_class(f"note-{t}")
+        self.title.set_lines({"big": 6, "medium": 4, "small": 3}[tier])
+
     def _on_prepare(self, source, x, y):
         self._hot = (x, y)
         return Gdk.ContentProvider.new_for_value(self.card_id)
@@ -357,18 +416,21 @@ class CardWidget(Gtk.Box):
             est += f" +{human_duration(card['extended'])}"
 
         if card["column"] == "done":
-            if elapsed:
-                text = f"took {human_duration(elapsed)} · est {est}"
-            else:
-                text = f"est {est}"
+            short = human_duration(elapsed) if elapsed else est
+            text = (f"took {human_duration(elapsed)} · est {est}" if elapsed
+                    else f"est {est}")
         elif elapsed or running:
             if over:
-                text = f"+{format_seconds(int(elapsed - target))} over · est {est}"
+                short = "+" + short_clock(elapsed - target)
+                text = f"{short} over · est {est}"
             else:
-                text = f"{format_seconds(int(target - elapsed))} left · est {est}"
+                short = short_clock(target - elapsed)
+                text = f"{short} left · est {est}"
         else:
+            short = human_duration(card["estimate"])
             text = f"est {est}"
-        self.meta.set_label(text)
+        self.meta.set_label(short)
+        self.set_tooltip_text(f"{card['title']}\n{text}")
 
         if over and card["column"] != "done":
             self.meta.add_css_class("overtime")
@@ -420,8 +482,13 @@ class Column(Gtk.Box):
             head.append(clear)
         self.append(head)
 
-        self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14,
-                            margin_top=6, margin_bottom=12)
+        self.list = Gtk.Grid(column_spacing=NOTE_GAP, row_spacing=NOTE_GAP,
+                             column_homogeneous=True,
+                             halign=Gtk.Align.CENTER,
+                             margin_top=6, margin_bottom=12)
+        self._cards = []
+        self._layout = (NOTE_MAX, 1)  # (note size, notes per row)
+        self._relayout_pending = False
         self.placeholder = Gtk.Label(
             label={"todo": "Add a card above",
                    "doing": "Drag a card here to start its timer",
@@ -430,44 +497,100 @@ class Column(Gtk.Box):
             margin_top=24, margin_bottom=24,
         )
         self.placeholder.add_css_class("dim-label")
-        scroller = Gtk.ScrolledWindow(vexpand=True,
-                                      hscrollbar_policy=Gtk.PolicyType.NEVER)
-        scroller.set_child(self.list)
-        self.append(scroller)
+        # EXTERNAL: the notes never force the column (and window) wider;
+        # the column picks a note size that fits its width instead.
+        self.scroller = Gtk.ScrolledWindow(
+            vexpand=True, hscrollbar_policy=Gtk.PolicyType.EXTERNAL)
+        self.scroller.set_child(self.list)
+        self.append(self.scroller)
 
         drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
         drop.connect("drop", self._on_drop)
         self.add_controller(drop)
 
     def _on_drop(self, target, card_id, x, y):
+        # Reading order: a note goes before the first note that is in a lower
+        # row than the drop point, or in the same row but right of it.
         index = 0
         for child in self._card_children():
             if child.card_id == card_id:
                 continue
             ok, rect = child.compute_bounds(self)
-            if ok and y < rect.origin.y + rect.size.height / 2:
-                break
+            if ok:
+                top = rect.origin.y
+                bottom = top + rect.size.height
+                mid_x = rect.origin.x + rect.size.width / 2
+                if y < top or (y <= bottom and x < mid_x):
+                    break
             index += 1
         # Rebuild after the drag has finished, not inside the drop handler.
         GLib.idle_add(self.win.move, card_id, self.col, index)
         return True
 
     def _card_children(self):
-        child = self.list.get_first_child()
-        while child:
-            if isinstance(child, CardWidget):
-                yield child
-            child = child.get_next_sibling()
+        return list(self._cards)
 
-    def set_cards(self, cards, widgets):
+    # ----- adaptive note size -------------------------------------------
+
+    def _pick_layout(self):
+        """Biggest notes that let every note in this column show at once.
+
+        Returns (size, per_row), or None before the column has a size.
+        """
+        width = self.scroller.get_width() - 6
+        height = self.scroller.get_height() - 26  # grid margins + tilt overhang
+        if width <= 0 or height <= 0:
+            return None
+        n = max(1, len(self._cards))
+        jitter = MAX_SHIFT  # notes reserve room for their random offset
+        best = None  # biggest layout where every note is visible
+        widest = None  # fallback when even the smallest notes overflow
+        for per_row in range(1, min(NOTE_MAX_PER_ROW, n) + 1):
+            rows = -(-n // per_row)
+            by_width = (width - (per_row - 1) * NOTE_GAP) // per_row - jitter
+            by_height = (height - (rows - 1) * NOTE_GAP) // rows - jitter
+            if by_width >= NOTE_MIN:
+                widest = (min(NOTE_MAX, by_width), per_row)
+            size = min(NOTE_MAX, by_width, by_height)
+            if size >= NOTE_MIN and (best is None or size > best[0]):
+                best = (size, per_row)
+        # Nothing fits: smallest notes, as many per row as allowed, and scroll.
+        return best or widest or (NOTE_MIN, 1)
+
+    def _place(self):
         while (child := self.list.get_first_child()):
             self.list.remove(child)
-        if not cards:
-            self.list.append(self.placeholder)
+        size, per_row = self._layout
+        if not self._cards:
+            self.list.attach(self.placeholder, 0, 0, 1, 1)
+        for i, w in enumerate(self._cards):
+            w.set_note_size(size)
+            self.list.attach(w, i % per_row, i // per_row, 1, 1)
+
+    def do_size_allocate(self, width, height, baseline):
+        Gtk.Box.do_size_allocate(self, width, height, baseline)
+        layout = self._pick_layout()
+        if layout and layout != self._layout and not self._relayout_pending:
+            # Changing sizes inside an allocation is not allowed; do it next.
+            self._relayout_pending = True
+            GLib.idle_add(self._relayout)
+
+    def _relayout(self):
+        self._relayout_pending = False
+        layout = self._pick_layout()
+        if layout and layout != self._layout:
+            self._layout = layout
+            self._place()
+        return False
+
+    def set_cards(self, cards, widgets):
+        self._cards = []
         for card in cards:
             w = CardWidget(self.win, card)
             widgets[card["id"]] = w
-            self.list.append(w)
+            self._cards.append(w)
+        self._layout = self._pick_layout() or self._layout
+        self._place()
         total = sum(c["estimate"] for c in cards)
         self.summary.set_label(
             f"{len(cards)} · {human_duration(total)}" if cards else ""
@@ -588,7 +711,7 @@ class BoardWindow(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Dayflow Board")
         self.set_default_size(1000, 680)
-        self.set_size_request(720, 480)
+        self.set_size_request(600, 420)
 
         self.board = Board(STATE_PATH)
         self.worker = Worker(self.show_error)
@@ -603,9 +726,14 @@ class BoardWindow(Adw.ApplicationWindow):
         menu.append("Import tasks.txt…", "win.import-file")
         menu.append("Pull +today tasks from Taskwarrior", "win.pull-today")
         menu.append("Clear Done column", "win.clear-done")
+        menu.append("Clear all notes…", "win.clear-all")
         menu.append("Open board file location", "win.open-folder")
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic",
                                        menu_model=menu, tooltip_text="Menu"))
+        clear_all = Gtk.Button(icon_name="user-trash-symbolic",
+                               tooltip_text="Clear all notes…",
+                               action_name="win.clear-all")
+        header.pack_end(clear_all)
         view.add_top_bar(header)
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
@@ -660,6 +788,7 @@ class BoardWindow(Adw.ApplicationWindow):
         add("import-file", lambda *_: self.import_dialog())
         add("pull-today", lambda *_: self.pull_today())
         add("clear-done", lambda *_: self.clear_done())
+        add("clear-all", lambda *_: self.clear_all_dialog())
         add("open-folder", lambda *_: Gtk.FileLauncher.new(
             Gio.File.new_for_path(str(STATE_PATH.parent))).launch(self, None, None))
 
@@ -762,6 +891,7 @@ class BoardWindow(Adw.ApplicationWindow):
             return False
         old = card["column"]
         self.board.place(card, col, index)
+        card.update(random_pose())  # every move lands at a new little angle
 
         if col != old:
             if col == "doing":
@@ -893,6 +1023,46 @@ class BoardWindow(Adw.ApplicationWindow):
             self.board.cards.remove(c)
         self._commit()
         self.toast(f"Cleared {len(done)} done card{'s' if len(done) != 1 else ''}")
+
+    def clear_all_dialog(self):
+        cards = list(self.board.cards)
+        if not cards:
+            self.toast("The board is already empty")
+            return
+        open_count = sum(1 for c in cards if c["column"] != "done")
+        n = len(cards)
+        body = f"This removes all {n} note{'s' if n != 1 else ''} from the board."
+        if open_count:
+            body += (f" The {open_count} unfinished task"
+                     f"{'s' if open_count != 1 else ''} in To Do and Doing will be "
+                     "deleted from Taskwarrior.")
+        body += (" Completed tasks and time already tracked in Timewarrior are kept."
+                 " This can't be undone.")
+        dlg = Adw.AlertDialog(heading="Clear all notes?", body=body)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("clear", "Clear All")
+        dlg.set_response_appearance("clear", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_default_response("cancel")
+        dlg.set_close_response("cancel")
+
+        def on_response(d, response):
+            if response == "clear":
+                self.clear_all()
+
+        dlg.connect("response", on_response)
+        dlg.present(self)
+
+    def clear_all(self):
+        running = self.board.running()
+        if running:
+            self._pause(running)  # stops Timewarrior, keeps the tracked time
+        cards = list(self.board.cards)
+        for c in cards:
+            if c["column"] != "done":
+                self.worker.submit(self._tw, tasks.delete_task, c)
+        self.board.cards.clear()
+        self._commit()
+        self.toast(f"Cleared {len(cards)} note{'s' if len(cards) != 1 else ''}")
 
     # ----- import --------------------------------------------------------
 

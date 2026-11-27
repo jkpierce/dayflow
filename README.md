@@ -16,6 +16,8 @@ A task-timer that reads tasks from a text file, tracks them with **Taskwarrior**
 
 A desktop window with three columns of post-it notes:
 **To Do** (pink) → **Doing** (yellow) → **Done** (blue).
+Notes are big when a column has room and shrink into 2–4 per row as it fills up.
+Each note lands at a slightly random angle and offset whenever you move it.
 
 ```bash
 ./board.sh            # run it

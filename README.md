@@ -55,8 +55,10 @@ whenever you move it.
   Only one note runs at a time; starting another pauses the first.
 - **Top panel**: the current note's countdown with pause/resume, **reset** (start the
   countdown over at the full estimate, running or paused), **+5 min** and done.
-- **When the estimate is reached** you get a notification and the alarm; the note keeps
-  counting into overtime (in red) until you finish it.
+- **When the estimate is reached** you get a notification and a phone-style timer alarm
+  that **keeps ringing until you stop it**: press the pulsing **Stop alarm** button or
+  Esc, or pause, reset, +5 min, or move the note. The note keeps counting into overtime
+  (in red) until you finish it.
 - **Drag a note into Done** (or press ✓) to stop tracking and mark the task completed.
   Dragging it back out reopens the task.
 - The **⋮** menu on a note edits, resets, moves or deletes it. The trash button clears the
@@ -116,4 +118,7 @@ task config uda.estimate.label estimate
 
 ### Custom sounds
 
-Replace `sounds/alarm.oga` with any `.oga` file to change the alert sound.
+- `sounds/timer.wav` is the board's repeating alarm (four quick beeps and a pause). Rebuild
+  it with `python3 sounds/make_timer_sound.py` after tweaking the pitch or timing there,
+  or replace it with any `.wav`/`.oga` you like (delete it to fall back to `alarm.oga`).
+- `sounds/alarm.oga` is the one-shot sound the terminal timer plays between notes.

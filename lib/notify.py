@@ -1,3 +1,4 @@
+import threading
 import time
 import subprocess
 from pathlib import Path
@@ -134,3 +135,58 @@ def voice_alert(message):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL
     )
+
+
+TIMER_SOUND = SOUND_DIR / "timer.wav"
+
+
+class Alarm:
+    """A sound that repeats until stop() is called.
+
+    Plays sounds/timer.wav (falling back to alarm.oga) back to back in a
+    background thread. start() while already ringing does nothing.
+    """
+
+    def __init__(self, sound_file=None):
+        self.sound_file = Path(sound_file) if sound_file else (
+            TIMER_SOUND if TIMER_SOUND.exists() else DEFAULT_SOUND)
+        self._stop = threading.Event()
+        self._thread = None
+        self._proc = None
+        self._lock = threading.Lock()
+
+    @property
+    def ringing(self):
+        return (self._thread is not None and self._thread.is_alive()
+                and not self._stop.is_set())
+
+    def start(self):
+        if self.ringing:
+            return
+        if self._thread is not None:
+            self._thread.join(2)  # let a just-stopped loop finish
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        with self._lock:
+            if self._proc and self._proc.poll() is None:
+                self._proc.terminate()
+
+    def _loop(self):
+        while not self._stop.is_set():
+            with self._lock:
+                if self._stop.is_set():
+                    break
+                try:
+                    self._proc = subprocess.Popen(
+                        ["paplay", str(self.sound_file)],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL)
+                except OSError:
+                    return  # no paplay: nothing we can do
+            self._proc.wait()
+            if self._proc.returncode not in (0, -15):
+                self._stop.wait(1.0)  # sound failed; don't spin

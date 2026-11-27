@@ -4,9 +4,10 @@
 
 Drag a card into Doing and its timer starts (and Timewarrior starts
 tracking). Only one card runs at a time; starting another pauses the first.
-When a card reaches its estimate you get a notification and the alarm
-sound, and the card keeps counting into overtime until you drag it to
-Done, which marks the Taskwarrior task completed.
+When a card reaches its estimate you get a notification and an alarm
+that rings until you stop it (Stop alarm / Esc, or pause, +5 min, reset
+or move the card). The card keeps counting into overtime until you drag
+it to Done, which marks the Taskwarrior task completed.
 
 Run with the system Python (it needs PyGObject / GTK 4 / libadwaita):
     ./board.sh
@@ -118,6 +119,8 @@ CSS = """
 .kcard .overtime { color: #c00018; }
 .kcard progressbar.overtime > trough > progress { background-color: #c00018; }
 .overtime { color: var(--error-color, #e01b24); font-weight: 700; }
+@keyframes alarm-pulse { from { opacity: 1; } to { opacity: 0.45; } }
+.alarm-stop { animation: alarm-pulse 0.5s ease-in-out infinite alternate; }
 progressbar.overtime > trough > progress { background-color: var(--error-bg-color, #e01b24); }
 
 .now {
@@ -167,11 +170,11 @@ class Worker:
         self._thread.join(timeout)
 
 
-def _play_alert(title, message):
+def _send_alert(title, message):
     try:
-        notify.alert(title, message, urgency="critical")
+        notify.send_notification(title, message, urgency="critical", timeout=8000)
     except Exception as e:
-        print(f"dayflow: alert failed: {e}", file=sys.stderr)
+        print(f"dayflow: notification failed: {e}", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------
@@ -535,7 +538,15 @@ class NowPanel(Gtk.Box):
                                tooltip_text="Mark done")
         self.done.add_css_class("circular")
         self.done.connect("clicked", lambda *_: self._act("done"))
-        for b in (self.play, self.reset, self.extend, self.done):
+        self.stop_alarm = Gtk.Button(tooltip_text="Stop the alarm (Esc)")
+        self.stop_alarm.set_child(Adw.ButtonContent(icon_name="alarm-symbolic",
+                                                    label="Stop alarm"))
+        self.stop_alarm.add_css_class("pill")
+        self.stop_alarm.add_css_class("destructive-action")
+        self.stop_alarm.add_css_class("alarm-stop")
+        self.stop_alarm.set_visible(False)
+        self.stop_alarm.connect("clicked", lambda *_: self.win.stop_alarm())
+        for b in (self.stop_alarm, self.play, self.reset, self.extend, self.done):
             buttons.append(b)
         self.append(buttons)
 
@@ -559,6 +570,7 @@ class NowPanel(Gtk.Box):
     def refresh(self, board, now=None):
         card = board.running() or next(iter(board.column("doing")), None)
         self.card_id = card["id"] if card else None
+        self.stop_alarm.set_visible(self.win.alarm.ringing)
 
         if not card:
             self.add_css_class("idle")
@@ -620,6 +632,8 @@ class BoardWindow(Adw.ApplicationWindow):
         self.worker = Worker(self.show_error)
         self.widgets = {}
         self._last_save = time.time()
+        self.alarm = notify.Alarm()
+        self.alarm_card = None  # id of the note whose alarm is ringing
 
         self.toasts = Adw.ToastOverlay()
         view = Adw.ToolbarView()
@@ -684,6 +698,7 @@ class BoardWindow(Adw.ApplicationWindow):
             a = Gio.SimpleAction.new(name, GLib.VariantType.new(param) if param else None)
             a.connect("activate", cb)
             self.add_action(a)
+            return a
 
         add("card-edit", lambda a, p: self.edit_dialog(p.get_string()), "s")
         add("card-reset", lambda a, p: self.reset_timer(p.get_string()), "s")
@@ -693,6 +708,10 @@ class BoardWindow(Adw.ApplicationWindow):
         add("pull-today", lambda *_: self.pull_today())
         add("clear-done", lambda *_: self.clear_done())
         add("clear-all", lambda *_: self.clear_all_dialog())
+        # Disabled unless ringing, so Esc still closes dialogs normally.
+        self._stop_action = add("stop-alarm", lambda *_: self.stop_alarm())
+        self._stop_action.set_enabled(False)
+        self.get_application().set_accels_for_action("win.stop-alarm", ["Escape"])
         add("open-folder", lambda *_: Gtk.FileLauncher.new(
             Gio.File.new_for_path(str(STATE_PATH.parent))).launch(self, None, None))
 
@@ -716,6 +735,10 @@ class BoardWindow(Adw.ApplicationWindow):
             self.render()
             self.toast("Board updated from dayflow-edit")
         card = self.board.running()
+        if self.alarm.ringing and not (
+                card and card["id"] == self.alarm_card
+                and Board.elapsed(card, now) >= Board.target(card)):
+            self.stop_alarm()  # paused, finished or re-estimated elsewhere
         if card:
             w = self.widgets.get(card["id"])
             if w:
@@ -733,8 +756,20 @@ class BoardWindow(Adw.ApplicationWindow):
         nxt = self.board.column("todo")
         msg = f"{card['title']} reached its {human_duration(Board.target(card))} estimate."
         msg += f"\n\n→ Next: {nxt[0]['title']}" if nxt else "\n\nNothing left in To Do."
-        threading.Thread(target=_play_alert, args=("Time's up", msg),
+        threading.Thread(target=_send_alert, args=("Time's up", msg),
                          daemon=True).start()
+        self.alarm_card = card["id"]
+        self.alarm.start()
+        self._stop_action.set_enabled(True)
+        self.now.stop_alarm.set_visible(True)
+        self.present()  # bring the board forward so the Stop button is at hand
+
+    def stop_alarm(self):
+        """Silence the time's-up alarm (the note keeps counting overtime)."""
+        self.alarm.stop()
+        self.alarm_card = None
+        self._stop_action.set_enabled(False)
+        self.now.stop_alarm.set_visible(False)
 
     def save(self):
         try:
@@ -774,6 +809,8 @@ class BoardWindow(Adw.ApplicationWindow):
         self.worker.submit(tracker.start_tracking, card["title"], TIMEW_TAG)
 
     def toggle(self, card_id):
+        if card_id == self.alarm_card:
+            self.stop_alarm()
         card = self.board.get(card_id)
         if not card:
             return
@@ -792,6 +829,8 @@ class BoardWindow(Adw.ApplicationWindow):
         A running timer keeps running from zero; a paused one stays paused.
         Time already tracked in Timewarrior is kept.
         """
+        if card_id == self.alarm_card:
+            self.stop_alarm()
         card = self.board.get(card_id)
         if not card:
             return
@@ -803,6 +842,8 @@ class BoardWindow(Adw.ApplicationWindow):
         self._commit()
 
     def extend(self, card_id):
+        if card_id == self.alarm_card:
+            self.stop_alarm()
         card = self.board.get(card_id)
         if not card:
             return
@@ -812,6 +853,8 @@ class BoardWindow(Adw.ApplicationWindow):
         self._commit()
 
     def move(self, card_id, col, index=None):
+        if card_id == self.alarm_card:
+            self.stop_alarm()
         card = self.board.get(card_id)
         if not card or col not in self.columns:
             return False
@@ -979,6 +1022,7 @@ class BoardWindow(Adw.ApplicationWindow):
         dlg.present(self)
 
     def clear_all(self):
+        self.stop_alarm()
         running = self.board.running()
         if running:
             self._pause(running)  # stops Timewarrior, keeps the tracked time
@@ -1043,6 +1087,7 @@ class BoardWindow(Adw.ApplicationWindow):
     # ----- shutdown -----------------------------------------------------
 
     def _on_close(self, *_):
+        self.stop_alarm()
         # Pause on close so Timewarrior doesn't keep tracking overnight.
         card = self.board.running()
         if card:

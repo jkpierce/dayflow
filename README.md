@@ -34,6 +34,10 @@ Each note lands at a slightly random angle and offset whenever you move it.
   Dragging it back out of Done reopens the task.
 - The **⋮** menu on a note edits, moves, or deletes it. The header menu imports
   `tasks.txt`, pulls existing `+today` tasks from Taskwarrior, or clears the Done column.
+- **Edit as text**: `./edit-board.sh` opens the board in your editor (`$EDITOR`, else nano)
+  as `estimate | title` lines under `## To Do`, `## Doing`, `## Done` headings. Edit, move,
+  add or delete lines, then save and close; the board and Taskwarrior are updated, and an
+  open board window reloads by itself.
 - Closing the window pauses the running note so Timewarrior doesn't track overnight.
   The board is saved in `~/.local/share/dayflow/board.json`.
 

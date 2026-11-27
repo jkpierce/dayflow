@@ -12,14 +12,11 @@ Run with the system Python (it needs PyGObject / GTK 4 / libadwaita):
     ./board.sh
 """
 
-import json
 import os
 import queue
-import random
 import sys
 import threading
 import time
-import uuid as uuidlib
 from pathlib import Path
 
 import gi
@@ -29,6 +26,17 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
 
 from lib import notify, tasks, tracker  # noqa: E402
+from lib.boardstate import (  # noqa: E402
+    COLUMNS,
+    DEFAULT_ESTIMATE,
+    MAX_SHIFT,
+    MAX_TILT,
+    STATE_PATH,
+    TIMEW_TAG,
+    Board,
+    new_card,
+    random_pose,
+)
 from lib.tasklist import parse_line, parse_task_file  # noqa: E402
 from lib.timer import (  # noqa: E402
     format_seconds,
@@ -40,7 +48,6 @@ from lib.timer import (  # noqa: E402
 
 # DAYFLOW_APP_ID lets a second, separate board run (e.g. for testing).
 APP_ID = os.environ.get("DAYFLOW_APP_ID", "io.github.jkpierce.DayflowBoard")
-DEFAULT_ESTIMATE = 25 * 60
 EXTEND_STEP = 5 * 60
 # Notes are square. They stay big in a single stack and shrink into more
 # notes per row only when a column gets too full to show them all.
@@ -48,25 +55,6 @@ NOTE_MAX = 200  # px, roomy column
 NOTE_MIN = 72  # px, never smaller than this (the column scrolls instead)
 NOTE_MAX_PER_ROW = 4
 NOTE_GAP = 8
-MAX_TILT = 12  # in quarter degrees: notes tilt up to +/-3 degrees
-MAX_SHIFT = 6  # pixels a note may sit off its grid spot
-TIMEW_TAG = "dayflow"
-
-COLUMNS = [
-    ("todo", "To Do"),
-    ("doing", "Doing"),
-    ("done", "Done"),
-]
-
-STATE_PATH = Path(
-    os.environ.get(
-        "DAYFLOW_BOARD",
-        Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
-        / "dayflow"
-        / "board.json",
-    )
-)
-
 
 CSS = """
 .column {
@@ -184,101 +172,6 @@ def _play_alert(title, message):
         notify.alert(title, message, urgency="critical")
     except Exception as e:
         print(f"dayflow: alert failed: {e}", file=sys.stderr)
-
-
-# ---------------------------------------------------------------------------
-# Board model
-# ---------------------------------------------------------------------------
-
-class Board:
-    """Cards live in one ordered list; a column's order is their order here."""
-
-    def __init__(self, path):
-        self.path = path
-        self.cards = []
-        self.load()
-
-    def load(self):
-        try:
-            data = json.loads(self.path.read_text())
-            self.cards = data.get("cards", [])
-        except FileNotFoundError:
-            self.cards = []
-        except (OSError, ValueError) as e:
-            backup = self.path.with_suffix(f".broken-{int(time.time())}.json")
-            print(f"dayflow: could not read {self.path} ({e}); "
-                  f"moving it to {backup}", file=sys.stderr)
-            try:
-                self.path.rename(backup)
-            except OSError:
-                pass
-            self.cards = []
-
-    def save(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"version": 1, "cards": self.cards}, indent=2))
-        os.replace(tmp, self.path)
-
-    def get(self, card_id):
-        return next((c for c in self.cards if c["id"] == card_id), None)
-
-    def column(self, col):
-        return [c for c in self.cards if c["column"] == col]
-
-    def running(self):
-        return next((c for c in self.cards if c.get("running_since")), None)
-
-    @staticmethod
-    def elapsed(card, now=None):
-        spent = card.get("spent", 0.0)
-        if card.get("running_since"):
-            spent += (now or time.time()) - card["running_since"]
-        return max(0.0, spent)
-
-    @staticmethod
-    def target(card):
-        return card["estimate"] + card.get("extended", 0)
-
-    def place(self, card, col, index):
-        """Move card to column `col` at position `index` within that column."""
-        self.cards.remove(card)
-        card["column"] = col
-        others = self.column(col)
-        if index is None or index >= len(others):
-            if others:
-                pos = self.cards.index(others[-1]) + 1
-            else:
-                pos = len(self.cards)
-        else:
-            pos = self.cards.index(others[max(0, index)])
-        self.cards.insert(pos, card)
-
-
-def new_card(title, estimate, column="todo", task_uuid=None):
-    return {
-        "id": uuidlib.uuid4().hex,
-        "title": title,
-        "estimate": int(estimate),
-        "extended": 0,
-        "column": column,
-        "uuid": task_uuid,
-        "spent": 0.0,
-        "running_since": None,
-        "alerted": False,
-        "created": time.time(),
-        "done_at": None,
-        **random_pose(),
-    }
-
-
-def random_pose():
-    """A fresh slightly-off angle and offset, so notes look hand-placed."""
-    return {
-        "tilt": random.randint(-MAX_TILT, MAX_TILT),
-        "dx": random.randint(0, MAX_SHIFT),
-        "dy": random.randint(0, MAX_SHIFT),
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -805,6 +698,12 @@ class BoardWindow(Adw.ApplicationWindow):
 
     def _tick(self):
         now = time.time()
+        self._ticks = getattr(self, "_ticks", 0) + 1
+        if self._ticks % 2 == 0 and self.board.changed_on_disk():
+            # dayflow-edit (or another tool) rewrote the board file.
+            self.board.load()
+            self.render()
+            self.toast("Board updated from dayflow-edit")
         card = self.board.running()
         if card:
             w = self.widgets.get(card["id"])

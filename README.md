@@ -61,7 +61,9 @@ whenever you move it.
   (in red) until you finish it.
 - **Drag a note into Done** (or press ✓) to stop tracking and mark the task completed.
   Dragging it back out reopens the task.
-- The **⋮** menu on a note edits, resets, moves or deletes it. The trash button clears the
+- **Right-click a note** (or use its **⋮** menu) to edit, reset, move or delete it, or
+  **Change time and restart**: enter a new time and the note starts over from zero
+  with it, moving to Doing if it isn't there already. The trash button clears the
   whole board (it asks first). The main menu imports a `tasks.txt`-style file, pulls
   existing `+today` tasks from Taskwarrior, or clears the Done column.
 - Closing the window pauses the running note so Timewarrior doesn't track overnight.

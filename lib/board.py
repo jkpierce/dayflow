@@ -221,6 +221,7 @@ class CardWidget(Gtk.Box):
         self.set_note_size(NOTE_MAX)
 
         menu = Gio.Menu()
+        menu.append("Change time and restart…", f"win.card-retime::{card['id']}")
         menu.append("Edit…", f"win.card-edit::{card['id']}")
         if card["column"] != "done":
             menu.append("Reset timer", f"win.card-reset::{card['id']}")
@@ -237,6 +238,12 @@ class CardWidget(Gtk.Box):
         more.add_css_class("circular")
         top.append(more)
         self.append(top)
+
+        # Right-click anywhere on the note opens the same menu at the pointer.
+        self._menu = menu
+        right = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+        right.connect("pressed", self._on_right_click)
+        self.add_controller(right)
 
         bottom = Gtk.Box(spacing=2)
         self.meta = Gtk.Label(xalign=0, hexpand=True, max_width_chars=1,
@@ -285,6 +292,19 @@ class CardWidget(Gtk.Box):
             else:
                 self.remove_css_class(f"note-{t}")
         self.title.set_lines({"big": 6, "medium": 4, "small": 3}[tier])
+
+    def _on_right_click(self, gesture, n_press, x, y):
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        # Made per click and unparented on close, so a note that is rebuilt
+        # (every render) never leaves a popover behind.
+        pop = Gtk.PopoverMenu(menu_model=self._menu, has_arrow=False,
+                              halign=Gtk.Align.START)
+        pop.set_parent(self)
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        pop.set_pointing_to(rect)
+        pop.connect("closed", lambda p: GLib.idle_add(p.unparent))
+        pop.popup()
 
     def _on_prepare(self, source, x, y):
         self._hot = (x, y)
@@ -386,7 +406,6 @@ class Column(Gtk.Box):
                              margin_top=6, margin_bottom=12)
         self._cards = []
         self._layout = (NOTE_MAX, 1)  # (note size, notes per row)
-        self._relayout_pending = False
         self.placeholder = Gtk.Label(
             label={"todo": "Add a card above",
                    "doing": "Drag a card here to start its timer",
@@ -465,21 +484,19 @@ class Column(Gtk.Box):
             w.set_note_size(size)
             self.list.attach(w, i % per_row, i // per_row, 1, 1)
 
-    def do_size_allocate(self, width, height, baseline):
-        Gtk.Box.do_size_allocate(self, width, height, baseline)
+    # GtkBox sizes itself through a layout manager, so a Python
+    # do_size_allocate override is never called. The window calls this
+    # instead after every layout pass (and on its 1 s tick).
+    def check_layout(self):
+        """Re-pick the note size if the column's size changed. Returns
+        False while the column has no size yet."""
         layout = self._pick_layout()
-        if layout and layout != self._layout and not self._relayout_pending:
-            # Changing sizes inside an allocation is not allowed; do it next.
-            self._relayout_pending = True
-            GLib.idle_add(self._relayout)
-
-    def _relayout(self):
-        self._relayout_pending = False
-        layout = self._pick_layout()
-        if layout and layout != self._layout:
+        if layout is None:
+            return False
+        if layout != self._layout:
             self._layout = layout
             self._place()
-        return False
+        return True
 
     def set_cards(self, cards, widgets):
         self._cards = []
@@ -690,6 +707,10 @@ class BoardWindow(Adw.ApplicationWindow):
 
         self.render()
         GLib.timeout_add(1000, self._tick)
+        # Re-pick note sizes right after every layout pass (first show,
+        # resizes, maximize); it's only arithmetic unless a size changed.
+        self.connect("realize", lambda *_: self.get_frame_clock().connect(
+            "layout", lambda *_: self._check_layouts()))
 
     # ----- actions -------------------------------------------------------
 
@@ -702,6 +723,7 @@ class BoardWindow(Adw.ApplicationWindow):
 
         add("card-edit", lambda a, p: self.edit_dialog(p.get_string()), "s")
         add("card-reset", lambda a, p: self.reset_timer(p.get_string()), "s")
+        add("card-retime", lambda a, p: self.retime_dialog(p.get_string()), "s")
         add("card-delete", lambda a, p: self.delete_dialog(p.get_string()), "s")
         add("card-move", lambda a, p: self.move(*p.get_string().split(":")), "s")
         add("import-file", lambda *_: self.import_dialog())
@@ -726,8 +748,15 @@ class BoardWindow(Adw.ApplicationWindow):
         self.set_title(f"▶ {running['title']} — Dayflow" if running
                        else "Dayflow Board")
 
+    def _check_layouts(self):
+        ok = True
+        for column in self.columns.values():
+            ok = column.check_layout() and ok
+        return ok
+
     def _tick(self):
         now = time.time()
+        self._check_layouts()
         self._ticks = getattr(self, "_ticks", 0) + 1
         if self._ticks % 2 == 0 and self.board.changed_on_disk():
             # dayflow-edit (or another tool) rewrote the board file.
@@ -957,6 +986,61 @@ class BoardWindow(Adw.ApplicationWindow):
 
         dlg.connect("response", on_response)
         dlg.present(self)
+
+    def retime_dialog(self, card_id):
+        """Ask for a new time, then start the note over from zero with it."""
+        card = self.board.get(card_id)
+        if not card:
+            return
+        entry = Gtk.Entry(text=human_duration(card["estimate"]),
+                          activates_default=True)
+        dlg = Adw.AlertDialog(
+            heading="Change time and restart",
+            body=f"“{card['title']}” starts over from zero with this time "
+                 "(e.g. 25min, 1h, 1h30, 90).")
+        dlg.set_extra_child(entry)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("restart", "Restart")
+        dlg.set_response_appearance("restart", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("restart")
+        dlg.set_close_response("cancel")
+
+        def on_response(d, response):
+            if response != "restart":
+                return
+            try:
+                seconds = parse_estimate(entry.get_text())
+            except ValueError as e:
+                self.toast(f"Not restarted: {e}")
+                return
+            self.retime(card_id, seconds)
+
+        dlg.connect("response", on_response)
+        dlg.present(self)
+        entry.grab_focus()
+
+    def retime(self, card_id, seconds):
+        """Set a note's time and run it from zero (moving it to Doing)."""
+        card = self.board.get(card_id)
+        if not card or seconds <= 0:
+            return
+        if card_id == self.alarm_card:
+            self.stop_alarm()
+        card["estimate"] = seconds
+        card["spent"] = 0.0
+        card["extended"] = 0
+        card["alerted"] = False
+        self.worker.submit(self._tw, tasks.modify_task, card, card["title"],
+                           to_iso_duration(seconds))
+        if card["column"] != "doing":
+            self.move(card_id, "doing", 0)  # starts the timer
+        elif card.get("running_since"):
+            card["running_since"] = time.time()
+            self._commit()
+        else:
+            self._start(card)
+            self._commit()
+        self.toast(f"Restarted “{card['title']}” with {human_duration(seconds)}")
 
     def delete_dialog(self, card_id):
         card = self.board.get(card_id)

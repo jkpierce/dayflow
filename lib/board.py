@@ -641,7 +641,7 @@ class NowPanel(Gtk.Box):
 
 class BoardWindow(Adw.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title="Dayflow Board")
+        super().__init__(application=app, title="Kanban")
         self.set_default_size(1000, 680)
         self.set_size_request(600, 420)
 
@@ -782,8 +782,8 @@ class BoardWindow(Adw.ApplicationWindow):
             column.set_cards(self.board.column(key), self.widgets)
         self.now.refresh(self.board)
         running = self.board.running()
-        self.set_title(f"▶ {running['title']} — Dayflow" if running
-                       else "Dayflow Board")
+        self.set_title(f"▶ {running['title']} — Kanban" if running
+                       else "Kanban")
         self._update_topbar()
 
     def _check_layouts(self):
@@ -1253,6 +1253,16 @@ class BoardApp(Adw.Application):
 
     def _on_activate(self, app):
         win = self.get_active_window()
+        if win:
+            # `kanban` run again while the board is open. The terminal gives
+            # us no activation token, so on Wayland present() alone would only
+            # flash a "Kanban is ready" notice. Re-mapping the window makes
+            # GNOME treat it as newly opened, which brings it to the front on
+            # the current workspace.
+            win.unminimize()
+            win.set_visible(False)
+            GLib.idle_add(lambda: (win.present(), False)[1])
+            return
         if not win:
             provider = Gtk.CssProvider()
             provider.load_from_string(CSS)

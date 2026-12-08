@@ -10,7 +10,7 @@ import uuid as uuidlib
 from pathlib import Path
 
 
-DEFAULT_ESTIMATE = 25 * 60
+DEFAULT_ESTIMATE = 30 * 60
 MAX_TILT = 12  # in quarter degrees: notes tilt up to +/-3 degrees
 MAX_SHIFT = 6  # pixels a note may sit off its grid spot
 TIMEW_TAG = "dayflow"

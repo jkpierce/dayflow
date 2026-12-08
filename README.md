@@ -35,7 +35,7 @@ Opens the notes in your editor (`$VISUAL`, `$EDITOR`, else nano):
 ```
 
 - Change a line to change the estimate. Move a line under another heading to move the note.
-- Add a line to add a note (no `|` and estimate means 25 minutes). Delete a line to delete
+- Add a line to add a note (no `|` and estimate means 30 minutes). Delete a line to delete
   the note; its Taskwarrior task is deleted too unless it was already completed.
 - Notes are matched by title, so renaming a title counts as delete + add.
 - Save and close to apply. Typos are reported and the editor reopens.

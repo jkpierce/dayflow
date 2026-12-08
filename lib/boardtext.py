@@ -37,7 +37,7 @@ HEADER = """\
 #   estimate | title       e.g.  30min | Write documentation
 #   Move a line under another heading to move the note.
 #   Delete a line to delete the note (and its unfinished Taskwarrior task).
-#   A line without "|" gets 25 minutes. Lines starting with # are ignored.
+#   A line without "|" gets 30 minutes. Lines starting with # are ignored.
 """
 
 BY_HEADING = {title.lower(): key for key, title in COLUMNS}

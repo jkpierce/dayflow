@@ -680,7 +680,7 @@ class BoardWindow(Adw.ApplicationWindow):
         add_row = Gtk.Box(spacing=6)
         self.entry = Gtk.Entry(
             hexpand=True,
-            placeholder_text="30min | Write documentation   (no estimate = 25min)",
+            placeholder_text="30min | Write documentation   (no estimate = 30min)",
         )
         self.entry.connect("activate", lambda *_: self.add_from_entry())
         add_btn = Gtk.Button(label="Add", tooltip_text="Add card to To Do")
@@ -997,7 +997,7 @@ class BoardWindow(Adw.ApplicationWindow):
         dlg = Adw.AlertDialog(
             heading="Change time and restart",
             body=f"“{card['title']}” starts over from zero with this time "
-                 "(e.g. 25min, 1h, 1h30, 90).")
+                 "(e.g. 30min, 1h, 1h30, 90).")
         dlg.set_extra_child(entry)
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("restart", "Restart")

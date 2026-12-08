@@ -26,7 +26,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
 
-from lib import notify, tasks, tracker  # noqa: E402
+from lib import notify, tasks, topbar, tracker  # noqa: E402
 from lib.boardstate import (  # noqa: E402
     COLUMNS,
     DEFAULT_ESTIMATE,
@@ -585,7 +585,7 @@ class NowPanel(Gtk.Box):
             self.win.move(self.card_id, "done")
 
     def refresh(self, board, now=None):
-        card = board.running() or next(iter(board.column("doing")), None)
+        card = self.win.current_card()
         self.card_id = card["id"] if card else None
         self.stop_alarm.set_visible(self.win.alarm.ringing)
 
@@ -705,6 +705,20 @@ class BoardWindow(Adw.ApplicationWindow):
         self._install_actions()
         self.connect("close-request", self._on_close)
 
+        # Countdown + a few words of the note in the GNOME top bar.
+        self.topbar = None
+        try:
+            self.topbar = topbar.TopBarTimer(app.get_dbus_connection(), {
+                "show": self._show_from_topbar,
+                "toggle": lambda: self.now._act("toggle"),
+                "extend": lambda: self.now._act("extend"),
+                "reset": lambda: self.now._act("reset"),
+                "done": lambda: self.now._act("done"),
+                "stop-alarm": self.stop_alarm,
+            }, app_id=APP_ID)
+        except Exception as e:  # no session bus, etc.: the board still works
+            print(f"dayflow: no top-bar timer: {e}", file=sys.stderr)
+
         self.render()
         GLib.timeout_add(1000, self._tick)
         # Re-pick note sizes right after every layout pass (first show,
@@ -739,6 +753,29 @@ class BoardWindow(Adw.ApplicationWindow):
 
     # ----- rendering -----------------------------------------------------
 
+    def _show_from_topbar(self, token=None):
+        if token:
+            self.set_startup_id(token)  # lets Wayland raise the window
+        self.present()
+
+    def _update_topbar(self, now=None):
+        if not self.topbar:
+            return
+        card = self.current_card()
+        if card is None:
+            nxt = self.board.column("todo")
+            self.topbar.update(None, ("Start next", bool(nxt), False, False))
+            return
+        running = bool(card.get("running_since"))
+        elapsed = Board.elapsed(card, now)
+        target = Board.target(card)
+        clock = ("+" + short_clock(elapsed - target) if elapsed > target
+                 else short_clock(target - elapsed))
+        ringing = self.alarm.ringing
+        mark = "⏰" if ringing else "▶" if running else "⏸"
+        label = f"{mark} {clock}  {topbar.short_title(card['title'])}"
+        self.topbar.update(label, ("Pause" if running else "Resume", True, True, ringing))
+
     def render(self):
         self.widgets = {}
         for key, column in self.columns.items():
@@ -747,6 +784,7 @@ class BoardWindow(Adw.ApplicationWindow):
         running = self.board.running()
         self.set_title(f"▶ {running['title']} — Dayflow" if running
                        else "Dayflow Board")
+        self._update_topbar()
 
     def _check_layouts(self):
         ok = True
@@ -779,6 +817,7 @@ class BoardWindow(Adw.ApplicationWindow):
             if now - self._last_save > 15:
                 self.save()
         self.now.refresh(self.board, now)
+        self._update_topbar(now)
         return True
 
     def _alert_time_up(self, card):
@@ -826,7 +865,20 @@ class BoardWindow(Adw.ApplicationWindow):
         if stop_timew:
             self.worker.submit(tracker.stop_tracking)
 
+    def current_card(self):
+        """The note the Now panel and top bar show: the running one, else the
+        one that ran last (if still in Doing), else the first in Doing."""
+        card = self.board.running()
+        if card:
+            self._last_card_id = card["id"]
+            return card
+        last = self.board.get(getattr(self, "_last_card_id", None))
+        if last and last["column"] == "doing":
+            return last
+        return next(iter(self.board.column("doing")), None)
+
     def _start(self, card):
+        self._last_card_id = card["id"]
         current = self.board.running()
         if current is card:
             return
@@ -1172,6 +1224,9 @@ class BoardWindow(Adw.ApplicationWindow):
 
     def _on_close(self, *_):
         self.stop_alarm()
+        if self.topbar:
+            self.topbar.close()
+            self.topbar = None
         # Pause on close so Timewarrior doesn't keep tracking overnight.
         card = self.board.running()
         if card:

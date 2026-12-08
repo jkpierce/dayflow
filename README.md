@@ -66,6 +66,11 @@ whenever you move it.
   with it, moving to Doing if it isn't there already. The trash button clears the
   whole board (it asks first). The main menu imports a `tasks.txt`-style file, pulls
   existing `+today` tasks from Taskwarrior, or clears the Done column.
+- **Top bar**: while the board is open, the current note's countdown and the first few
+  words of its title show in the GNOME top bar (`▶ 24:13  Write the Conclusion`; ⏸ when
+  paused, ⏰ while the alarm rings, `+` in overtime). Click it for a menu: show the board,
+  pause/resume, +5 min, reset, done, stop alarm. It uses Ubuntu's AppIndicator extension
+  (on by default); on other desktops, enable an AppIndicator/KStatusNotifierItem extension.
 - Closing the window pauses the running note so Timewarrior doesn't track overnight.
 
 On Wayland, use GNOME's window menu → *Always on Top* to keep it above other windows.

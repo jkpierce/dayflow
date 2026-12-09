@@ -74,7 +74,9 @@ CSS = """
 .dot-doing { background-color: var(--accent-bg-color); }
 .dot-done  { background-color: var(--success-bg-color, #2ec27e); }
 
-/* Post-it notes: neon pink in To Do, yellow in Doing, blue in Done. */
+/* Post-it notes. Only Doing is loud, so "what am I doing now" stands out:
+   To Do is a soft pink that waits quietly, Doing a glowing neon yellow,
+   Done a faded blue-grey that recedes (it brightens again on hover). */
 .kcard {
     border-radius: 2px;
     padding: 7px 6px 5px 8px;
@@ -84,16 +86,30 @@ CSS = """
     box-shadow: 0 8px 12px -6px alpha(black, 0.45), 0 1px 2px alpha(black, 0.25);
     transition: transform 150ms ease-out, box-shadow 150ms;
 }
-.kcard.col-todo  { background-color: #ff7eb9; }
-.kcard.col-doing { background-color: #fff740; }
-.kcard.col-done  { background-color: #7afcff; }
+.kcard.col-todo  {
+    background-color: #f9c9de;
+    box-shadow: 0 5px 8px -5px alpha(black, 0.35), 0 1px 2px alpha(black, 0.2);
+}
+.kcard.col-todo .card-meta { opacity: 0.65; }
+.kcard.col-doing {
+    background-color: #fff740;
+    box-shadow: 0 0 22px 2px alpha(#fff740, 0.55),
+                0 10px 14px -6px alpha(black, 0.5), 0 1px 2px alpha(black, 0.25);
+}
+.kcard.col-done {
+    background-color: #c3d3db;
+    opacity: 0.62;
+    box-shadow: 0 1px 2px alpha(black, 0.2);
+}
+.kcard.col-done:hover { opacity: 0.85; }
 @TILT_RULES@
 .kcard:hover {
     transform: rotate(0deg) scale(1.03);
     box-shadow: 0 14px 18px -8px alpha(black, 0.5), 0 1px 2px alpha(black, 0.25);
 }
 .kcard.running {
-    box-shadow: 0 0 0 3px #161616, 0 8px 12px -6px alpha(black, 0.5);
+    box-shadow: 0 0 0 3px #161616, 0 0 26px 4px alpha(#fff740, 0.65),
+                0 10px 14px -6px alpha(black, 0.5);
 }
 .kcard.dragging { opacity: 0.35; }
 .kcard label, .kcard button { color: #161616; }
@@ -112,6 +128,10 @@ CSS = """
 .kcard.note-big button { min-width: 28px; min-height: 28px; }
 .kcard.note-big button image { -gtk-icon-size: 16px; }
 .kcard.done .card-title { text-decoration-line: line-through; opacity: 0.7; }
+/* Done notes also get smaller writing at every note size. */
+.kcard.col-done .card-title { font-size: 0.8em; font-weight: 400; opacity: 1; }
+.kcard.col-done.note-medium .card-title { font-size: 0.9em; }
+.kcard.col-done.note-big .card-title { font-size: 1.05em; }
 .kcard button:hover { background-color: alpha(#161616, 0.12); }
 .kcard progressbar > trough { background-color: alpha(#161616, 0.15); min-height: 4px; border-radius: 2px; }
 .kcard progressbar > trough > progress { background-color: #161616; min-height: 4px; border-radius: 2px; }

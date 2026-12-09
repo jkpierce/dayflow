@@ -725,7 +725,6 @@ NUDGES = [
     "Starting is the hardest part. Just five minutes?",
     "No need to finish it. Just begin.",
     "Do the first tiny step, then see how it feels.",
-    "One thing at a time, and this one's ready.",
     "Future you will be glad you started. Press play?",
     "A few minutes of messy progress beats none.",
 ]

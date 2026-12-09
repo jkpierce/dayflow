@@ -18,7 +18,7 @@ notifications and an alarm sound when a note's time is up.
 | `./board.sh` | `dayflow` | Open the kanban board |
 | `./edit-board.sh` | `dayflow-edit` | Edit the notes as text in your editor |
 | `./start.sh` | `dayflow-timer` | Run the notes in the terminal timer |
-| `./install-board.sh` | | Add "Dayflow Board" to the GNOME app grid |
+| `./install-board.sh` | | Add "Kanban" with its post-it icon to the GNOME app grid (`--remove` to undo) |
 
 ## Editing the notes (`dayflow-edit`)
 

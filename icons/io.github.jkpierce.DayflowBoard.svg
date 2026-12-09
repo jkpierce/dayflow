@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Kanban app icon: three neon post-it notes (blue, pink, yellow), the front
+     one with a folded corner and a few scribbled lines. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+    <linearGradient id="yellow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fffb6e"/>
+      <stop offset="1" stop-color="#fff23a"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d9cc1e"/>
+      <stop offset="1" stop-color="#f3e735"/>
+    </linearGradient>
+  </defs>
+
+  <!-- back: blue -->
+  <g transform="rotate(-12 64 64)" filter="url(#shadow)">
+    <rect x="22" y="14" width="74" height="74" rx="2" fill="#7afcff"/>
+  </g>
+
+  <!-- middle: pink -->
+  <g transform="rotate(7 64 64)" filter="url(#shadow)">
+    <rect x="34" y="22" width="74" height="74" rx="2" fill="#ff7eb9"/>
+  </g>
+
+  <!-- front: yellow, with a folded bottom-right corner -->
+  <g transform="rotate(-3 64 72)" filter="url(#shadow)">
+    <path d="M24 34 H104 V94 L90 108 H24 Z" fill="url(#yellow)"/>
+    <path d="M104 94 L90 108 L92 96 Z" fill="url(#fold)"/>
+    <!-- scribbled lines -->
+    <g fill="none" stroke="#2b2b2b" stroke-width="4.2" stroke-linecap="round">
+      <path d="M36 52 q10 -3 20 0 t22 -1"/>
+      <path d="M36 67 q12 -3 24 0 t26 -1"/>
+      <path d="M36 82 q8 -2 16 0 t14 0"/>
+    </g>
+  </g>
+</svg>

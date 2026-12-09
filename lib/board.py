@@ -1503,6 +1503,10 @@ class BoardApp(Adw.Application):
             Gtk.StyleContext.add_provider_for_display(
                 Gdk.Display.get_default(), provider,
                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            # The post-it icon (installed by install-board.sh, or from icons/).
+            theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+            theme.add_search_path(str(Path(__file__).resolve().parent.parent / "icons"))
+            Gtk.Window.set_default_icon_name(APP_ID)
             win = BoardWindow(self)
         win.present()
 

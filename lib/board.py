@@ -2,8 +2,9 @@
 
     To Do  ->  Doing  ->  Done
 
-Drag a card into Doing and its timer starts (and Timewarrior starts
-tracking). Only one card runs at a time; starting another pauses the first.
+Drag cards into Doing to line them up; press ▶ on one to start its timer
+(and Timewarrior tracking). Only one card runs at a time; starting another
+pauses the first. With nothing running, the board nudges you to start one.
 When a card reaches its estimate you get a notification and an alarm
 that rings until you stop it (Stop alarm / Esc, or pause, +5 min, reset
 or move the card). The card keeps counting into overtime until you drag
@@ -149,6 +150,8 @@ CSS = """
 .kcard.col-done.note-medium .card-title { font-size: 0.9em; }
 .kcard.col-done.note-big .card-title { font-size: 1.05em; }
 .kcard button:hover { background-color: alpha(#161616, 0.12); }
+/* GTK's progress bar wants 150px; let it shrink with small notes. */
+.kcard progressbar, .kcard progressbar > trough { min-width: 0; }
 .kcard progressbar > trough { background-color: alpha(#161616, 0.15); min-height: 4px; border-radius: 2px; }
 .kcard progressbar > trough > progress { background-color: #161616; min-height: 4px; border-radius: 2px; }
 .kcard .overtime { color: #c00018; }
@@ -164,6 +167,12 @@ progressbar.overtime > trough > progress { background-color: var(--error-bg-colo
     padding: 12px 16px;
 }
 .now.idle { background-color: alpha(var(--window-fg-color), 0.04); }
+.now-nudge { color: var(--accent-color); font-weight: 600; }
+@keyframes play-nudge {
+    from { box-shadow: 0 0 0 0 alpha(var(--accent-bg-color), 0.7); }
+    to   { box-shadow: 0 0 0 10px alpha(var(--accent-bg-color), 0); }
+}
+.now.waiting .now-play { animation: play-nudge 1.6s ease-out infinite; }
 .now-clock { font-size: 2.2em; font-weight: 800; }
 """
 
@@ -635,6 +644,22 @@ class HistoryDialog(Adw.Dialog):
         return False
 
 
+# Gentle nudges shown when nothing is running. One is picked per note (so it
+# doesn't flicker), worded to make starting feel small.
+NUDGES = [
+    "Starting is the hardest part. Just five minutes?",
+    "No need to finish it. Just begin.",
+    "Do the first tiny step, then see how it feels.",
+    "One thing at a time, and this one's ready.",
+    "Future you will be glad you started. Press play?",
+    "A few minutes of messy progress beats none.",
+]
+
+
+def nudge_for(card):
+    return NUDGES[sum(map(ord, card["id"])) % len(NUDGES)]
+
+
 class NowPanel(Gtk.Box):
     """The big 'what am I doing right now' strip above the board."""
 
@@ -651,8 +676,11 @@ class NowPanel(Gtk.Box):
         self.title = Gtk.Label(xalign=0, wrap=True)
         self.title.add_css_class("title-3")
         self.progress = Gtk.ProgressBar(margin_top=4)
+        self.nudge = Gtk.Label(xalign=0, wrap=True)
+        self.nudge.add_css_class("now-nudge")
         text.append(self.caption)
         text.append(self.title)
+        text.append(self.nudge)
         text.append(self.progress)
         self.append(text)
 
@@ -665,6 +693,7 @@ class NowPanel(Gtk.Box):
         self.play = Gtk.Button()
         self.play.add_css_class("circular")
         self.play.add_css_class("suggested-action")
+        self.play.add_css_class("now-play")
         self.play.connect("clicked", lambda *_: self._act("toggle"))
         self.reset = Gtk.Button(icon_name="view-refresh-symbolic",
                                 tooltip_text="Reset timer to the full estimate")
@@ -696,7 +725,7 @@ class NowPanel(Gtk.Box):
         if not self.card_id:
             nxt = self.win.board.column("todo")
             if what == "toggle" and nxt:
-                self.win.move(nxt[0]["id"], "doing")
+                self.win.toggle(nxt[0]["id"])
             return
         if what == "toggle":
             self.win.toggle(self.card_id)
@@ -712,6 +741,21 @@ class NowPanel(Gtk.Box):
         self.card_id = card["id"] if card else None
         self.stop_alarm.set_visible(self.win.alarm.ringing)
 
+        running = bool(card and card.get("running_since"))
+        if running:
+            self.remove_css_class("waiting")
+            self.nudge.set_visible(False)
+        else:
+            # Nothing is running: invite a start (the ▶ button pulses).
+            nxt = card or next(iter(board.column("todo")), None)
+            if nxt:
+                self.add_css_class("waiting")
+            else:
+                self.remove_css_class("waiting")
+            self.nudge.set_visible(bool(nxt))
+            if nxt:
+                self.nudge.set_label(nudge_for(nxt))
+
         if not card:
             self.add_css_class("idle")
             nxt = board.column("todo")
@@ -719,9 +763,9 @@ class NowPanel(Gtk.Box):
             if nxt:
                 self.title.set_label(f"Up next: {nxt[0]['title']}")
                 self.play.set_sensitive(True)
-                self.play.set_tooltip_text("Start the next card")
+                self.play.set_tooltip_text("Start the next note")
             else:
-                self.title.set_label("Add a card, then drag it into Doing")
+                self.title.set_label("Add a note to get going")
                 self.play.set_sensitive(False)
             self.play.set_icon_name("media-playback-start-symbolic")
             self.clock.set_label("")
@@ -732,17 +776,23 @@ class NowPanel(Gtk.Box):
             return
 
         self.remove_css_class("idle")
-        running = bool(card.get("running_since"))
         elapsed = Board.elapsed(card, now)
         target = Board.target(card)
         over = elapsed > target
 
-        self.caption.set_label("NOW" if running else "PAUSED")
+        if running:
+            caption = "NOW"
+        elif elapsed > 0:
+            caption = "PAUSED · NOTHING RUNNING"
+        else:
+            caption = "READY TO START · NOTHING RUNNING"
+        self.caption.set_label(caption)
         self.title.set_label(card["title"])
         self.play.set_sensitive(True)
         self.play.set_icon_name("media-playback-pause-symbolic" if running
                                 else "media-playback-start-symbolic")
-        self.play.set_tooltip_text("Pause" if running else "Resume")
+        self.play.set_tooltip_text("Pause" if running else
+                                   "Resume" if elapsed > 0 else "Start")
         if over:
             self.clock.set_label("+" + format_seconds(int(elapsed - target)))
             self.clock.add_css_class("overtime")
@@ -902,9 +952,13 @@ class BoardWindow(Adw.ApplicationWindow):
         clock = ("+" + short_clock(elapsed - target) if elapsed > target
                  else short_clock(target - elapsed))
         ringing = self.alarm.ringing
-        mark = "⏰" if ringing else "▶" if running else "⏸"
-        label = f"{mark} {clock}  {topbar.short_title(card['title'])}"
-        self.topbar.update(label, ("Pause" if running else "Resume", True, True, ringing))
+        if running or ringing or elapsed > 0:
+            mark = "⏰" if ringing else "▶" if running else "⏸"
+            label = f"{mark} {clock}  {topbar.short_title(card['title'])}"
+        else:
+            label = f"☐ Ready: {topbar.short_title(card['title'])}"
+        toggle = "Pause" if running else "Resume" if elapsed > 0 else "Start"
+        self.topbar.update(label, (toggle, True, True, ringing))
 
     def render(self):
         self.widgets = {}
@@ -970,9 +1024,34 @@ class BoardWindow(Adw.ApplicationWindow):
                 self.save()
             if now - self._last_save > 15:
                 self.save()
+        self._maybe_nudge(card, now)
         self.now.refresh(self.board, now)
         self._update_topbar(now)
         return True
+
+    NUDGE_AFTER = 10 * 60   # first reminder after this long with nothing running
+    NUDGE_EVERY = 30 * 60   # and then at most this often
+
+    def _maybe_nudge(self, running, now):
+        if running:
+            self._idle_since = None
+            self._last_nudge = None
+            return
+        if getattr(self, "_idle_since", None) is None:
+            self._idle_since = now
+            return
+        target = self.current_card() or next(iter(self.board.column("todo")), None)
+        if target is None or now - self._idle_since < self.NUDGE_AFTER:
+            return
+        last = getattr(self, "_last_nudge", None)
+        if last is not None and now - last < self.NUDGE_EVERY:
+            return
+        self._last_nudge = now
+        msg = f"Ready when you are: {target['title']}\n\n{nudge_for(target)}"
+        threading.Thread(target=notify.send_notification,
+                         args=("Nothing running", msg),
+                         kwargs={"urgency": "low", "timeout": 8000},
+                         daemon=True).start()
 
     def _alert_time_up(self, card):
         nxt = self.board.column("todo")
@@ -1052,9 +1131,9 @@ class BoardWindow(Adw.ApplicationWindow):
         if card.get("running_since"):
             self._pause(card)
             self._commit()
-        elif card["column"] != "doing":
-            self.move(card_id, "doing")
         else:
+            if card["column"] != "doing":
+                self.move(card_id, "doing")
             self._start(card)
             self._commit()
 
@@ -1098,10 +1177,9 @@ class BoardWindow(Adw.ApplicationWindow):
         card.update(random_pose())  # every move lands at a new little angle
 
         if col != old:
-            if col == "doing":
-                self._start(card)
-            else:
+            if col != "doing":
                 self._pause(card)
+            # Moving into Doing only parks the note there; ▶ starts it.
 
             if col == "done":
                 card["done_at"] = time.time()
@@ -1239,7 +1317,9 @@ class BoardWindow(Adw.ApplicationWindow):
         self.worker.submit(self._tw, tasks.modify_task, card, card["title"],
                            to_iso_duration(seconds))
         if card["column"] != "doing":
-            self.move(card_id, "doing", 0)  # starts the timer
+            self.move(card_id, "doing", 0)
+            self._start(card)
+            self._commit()
         elif card.get("running_since"):
             card["running_since"] = time.time()
             self._commit()

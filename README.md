@@ -55,8 +55,12 @@ Each note has a small number in its top-left corner: its place in the column, co
 from the top left in reading order, so 1 in To Do is what's next.
 
 - **Add a note**: type `30min | Write documentation` in the box and press Enter.
-- **Drag a note into Doing** (or press ▶) to start its timer and Timewarrior tracking.
-  Only one note runs at a time; starting another pauses the first.
+- **Drag notes into Doing** to line up what you're working on; they wait there without
+  starting. **Press ▶** on a note (or in the top panel) to start its timer and Timewarrior
+  tracking. Only one note runs at a time; starting another pauses the first.
+- **When nothing is running**, the top panel shows the note that's ready with a short
+  nudge to start it, and its ▶ pulses. After 10 minutes with nothing running you get a
+  quiet reminder notification, at most every 30 minutes.
 - **Top panel**: the current note's countdown with pause/resume, **reset** (start the
   countdown over at the full estimate, running or paused), **+5 min** and done.
 - **When the estimate is reached** you get a notification and a phone-style timer alarm

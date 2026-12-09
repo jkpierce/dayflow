@@ -41,6 +41,7 @@ class Board:
     def __init__(self, path):
         self.path = path
         self.cards = []
+        self.saved_at = None  # when a board/timer last saved (a heartbeat)
         self.last_text = None  # what we last read or wrote
         self.load()
 
@@ -50,6 +51,7 @@ class Board:
             self.last_text = text
             data = json.loads(text)
             self.cards = data.get("cards", [])
+            self.saved_at = data.get("saved_at")
         except FileNotFoundError:
             self.cards = []
         except (OSError, ValueError) as e:
@@ -65,7 +67,9 @@ class Board:
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        text = json.dumps({"version": 1, "cards": self.cards}, indent=2)
+        self.saved_at = time.time()
+        text = json.dumps({"version": 1, "saved_at": self.saved_at,
+                           "cards": self.cards}, indent=2)
         tmp.write_text(text)
         os.replace(tmp, self.path)
         self.last_text = text
@@ -110,6 +114,31 @@ class Board:
         else:
             pos = self.cards.index(others[max(0, index)])
         self.cards.insert(pos, card)
+
+
+# While a note runs, the board saves every 15 s and the terminal timer every
+# 30 s. A running note with an older save than this was left behind by a
+# board that stopped without pausing it (crash, power cut, killed process).
+STALE_AFTER = 120
+
+
+def pause_stale(board, now=None):
+    """Pause notes left running by a board/timer that stopped without pausing
+    them, as of the last save. Returns [(card, stopped_at)]; the caller ends
+    the Timewarrior interval at stopped_at."""
+    now = now or time.time()
+    last = board.saved_at
+    if last is None or now - last < STALE_AFTER:
+        return []
+    paused = []
+    for card in board.cards:
+        since = card.get("running_since")
+        if since:
+            stopped_at = max(since, last)
+            card["spent"] = card.get("spent", 0.0) + (stopped_at - since)
+            card["running_since"] = None
+            paused.append((card, stopped_at))
+    return paused
 
 
 def new_card(title, estimate, column="todo", task_uuid=None):

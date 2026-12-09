@@ -80,7 +80,10 @@ from the top left in reading order, so 1 in To Do is what's next.
   when well over the estimate), plus daily totals. It's read from Taskwarrior's
   completed `+dayflow` tasks and Timewarrior, so clearing the Done column doesn't lose
   anything.
-- Closing the window pauses the running note so Timewarrior doesn't track overnight.
+- Closing the window pauses the running note so Timewarrior doesn't track overnight, and
+  so do logging out and shutting down. If the board ever stops without pausing (a
+  crash, a power cut), the next time the board or terminal timer starts it pauses the
+  note as of the moment it stopped and ends the Timewarrior interval there.
 
 On Wayland, use GNOME's window menu → *Always on Top* to keep it above other windows.
 

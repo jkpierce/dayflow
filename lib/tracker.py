@@ -132,3 +132,26 @@ def get_current_elapsed():
             return line.strip()
 
     return None
+
+
+def stop_tracking_at(task_description, when):
+    """End the open Timewarrior interval at `when` (epoch seconds), if the
+    interval being tracked is this note's. Returns True if it did."""
+    import json
+    from datetime import datetime, timezone
+
+    result = subprocess.run(["timew", "get", "dom.active.json"],
+                            capture_output=True, stdin=subprocess.DEVNULL, text=True)
+    try:
+        active = json.loads(result.stdout)
+    except ValueError:
+        return False  # nothing is being tracked
+    if task_description not in active.get("tags", []):
+        return False  # tracking moved on to something else since
+    stamp = datetime.fromtimestamp(when, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    started = active.get("start", "")
+    if stamp <= started:
+        stamp = started  # never end before it began
+    result = subprocess.run(["timew", "stop", stamp], capture_output=True,
+                            stdin=subprocess.DEVNULL, text=True)
+    return result.returncode == 0

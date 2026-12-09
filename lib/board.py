@@ -16,6 +16,7 @@ Run with the system Python (it needs PyGObject / GTK 4 / libadwaita):
 import datetime
 import os
 import queue
+import signal
 import sys
 import threading
 import time
@@ -38,6 +39,7 @@ from lib.boardstate import (  # noqa: E402
     TIMEW_TAG,
     Board,
     new_card,
+    pause_stale,
     random_pose,
 )
 from lib.tasklist import parse_line, parse_task_file  # noqa: E402
@@ -846,6 +848,7 @@ class BoardWindow(Adw.ApplicationWindow):
 
         self.render()
         GLib.timeout_add(1000, self._tick)
+        GLib.idle_add(self._pause_left_running)
         # Re-pick note sizes right after every layout pass (first show,
         # resizes, maximize); it's only arithmetic unless a size changed.
         self.connect("realize", lambda *_: self.get_frame_clock().connect(
@@ -912,6 +915,30 @@ class BoardWindow(Adw.ApplicationWindow):
         self.set_title(f"▶ {running['title']} — Kanban" if running
                        else "Kanban")
         self._update_topbar()
+
+    def _pause_left_running(self):
+        """A note still 'running' from a board that died without pausing it
+        (crash, power cut): pause it as of that board's last save."""
+        for card, stopped_at in pause_stale(self.board):
+            self.worker.submit(tracker.stop_tracking_at, card["title"], stopped_at)
+            when = time.strftime("%H:%M on %a %-d %b", time.localtime(stopped_at))
+            self.toast(f"Paused “{card['title']}”: the board stopped at {when} "
+                       "without pausing it", timeout=10)
+        self._commit()
+        return False
+
+    def pause_now(self):
+        """Pause the running note and save, right away (no worker thread):
+        for logout, shutdown and termination signals."""
+        self.stop_alarm()
+        card = self.board.running()
+        if card:
+            self._pause(card, stop_timew=False)
+            try:
+                tracker.stop_tracking()
+            except Exception as e:
+                print(f"dayflow: couldn't stop Timewarrior: {e}", file=sys.stderr)
+        self.save()
 
     def _check_layouts(self):
         ok = True
@@ -1368,11 +1395,28 @@ class BoardApp(Adw.Application):
         super().__init__(application_id=APP_ID,
                          flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.connect("activate", self._on_activate)
+        # Pause the running note when the session ends (logout, shutdown) or
+        # the process is told to stop, not only when the window is closed.
+        self.set_property("register-session", True)
+        self.connect("query-end", lambda *_: self._pause_all())
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            GLib.unix_signal_add(GLib.PRIORITY_HIGH, sig, self._on_signal)
         quit_action = Gio.SimpleAction.new("quit", None)
         quit_action.connect("activate", lambda *_: self._quit())
         self.add_action(quit_action)
         self.set_accels_for_action("app.quit", ["<Ctrl>q"])
         self.set_accels_for_action("window.close", ["<Ctrl>w"])
+
+    def _pause_all(self):
+        for w in self.get_windows():
+            if isinstance(w, BoardWindow):
+                w.pause_now()
+
+    def _on_signal(self):
+        self._pause_all()
+        self._quit()
+        self.quit()
+        return GLib.SOURCE_REMOVE
 
     def _quit(self):
         for w in self.get_windows():

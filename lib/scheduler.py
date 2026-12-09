@@ -21,7 +21,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from lib import tasks, tracker
-from lib.boardstate import STATE_PATH, TIMEW_TAG, Board, random_pose
+from lib.boardstate import STATE_PATH, TIMEW_TAG, Board, pause_stale, random_pose
 from lib.notify import alert, send_notification
 from lib.timer import (
     format_seconds,
@@ -33,6 +33,7 @@ from lib.timer import (
 
 
 EXTEND_STEP = 5 * 60
+HEARTBEAT = 30  # seconds between saves while a note runs (see STALE_AFTER)
 TICK = 0.2  # seconds between screen refreshes / key checks
 
 console = Console()
@@ -211,6 +212,10 @@ def run_card(runner, card_id, live):
             runner.finish(card)
             return "done"
 
+        # Heartbeat, so a board opened later knows this timer is alive.
+        if running and time.time() - (runner.board.saved_at or 0) > HEARTBEAT:
+            runner.save()
+
         upcoming = [c for c in runner.queue() if c["id"] != card_id]
         live.update(build_dashboard(card, int(elapsed), target, running, upcoming))
         time.sleep(TICK)
@@ -227,6 +232,12 @@ def announce_done(card, next_card):
 
 def main():
     runner = Runner()
+    for card, stopped_at in pause_stale(runner.board):
+        tracker.stop_tracking_at(card["title"], stopped_at)
+        when = time.strftime("%H:%M on %a %-d %b", time.localtime(stopped_at))
+        console.print(f"[yellow]Paused “{card['title']}”: it was left running "
+                      f"when Dayflow stopped at {when}.[/yellow]")
+        runner.save()
     queue = runner.queue()
 
     if not queue:

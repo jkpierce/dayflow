@@ -46,9 +46,9 @@ A bare number means minutes.
 
 ## Dayflow Board
 
-Only Doing is loud: its notes are neon yellow with a glow, so what you're working on
-stands out. To Do notes are a soft pink that waits quietly, and Done notes fade to a
-small-print blue-grey (they brighten when you hover over them). They're big when a column has
+Notes are classic neon post-its: pink in To Do, yellow in Doing and blue in Done. To keep
+your eye on what you're working on, To Do notes are dimmed a little and Done notes more
+(hover over one to see it at full colour). They're big when a column has
 room and shrink into 2–4 per row as it fills up, and each lands at a slightly random angle
 whenever you move it.
 Each note has a small number in its top-left corner: its place in the column, counted

@@ -90,9 +90,9 @@ CSS = """
     box-shadow: 0 8px 12px -6px alpha(black, 0.45), 0 1px 2px alpha(black, 0.25);
     transition: transform 150ms ease-out, box-shadow 150ms;
 }
-.kcard.col-todo  { background-color: #ff7eb9; opacity: 0.72; }
+.kcard.col-todo  { background-color: #ff7eb9; opacity: 0.55; }
 .kcard.col-doing { background-color: #fff740; }
-.kcard.col-done  { background-color: #7afcff; opacity: 0.45; }
+.kcard.col-done  { background-color: #7afcff; opacity: 0.3; }
 .kcard.col-todo:hover, .kcard.col-done:hover { opacity: 1; }
 @TILT_RULES@
 .kcard:hover {

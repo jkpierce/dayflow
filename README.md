@@ -51,6 +51,8 @@ stands out. To Do notes are a soft pink that waits quietly, and Done notes fade 
 small-print blue-grey (they brighten when you hover over them). They're big when a column has
 room and shrink into 2–4 per row as it fills up, and each lands at a slightly random angle
 whenever you move it.
+Each note has a small number in its top-left corner: its place in the column, counted
+from the top left in reading order, so 1 in To Do is what's next.
 
 - **Add a note**: type `30min | Write documentation` in the box and press Enter.
 - **Drag a note into Doing** (or press ▶) to start its timer and Timewarrior tracking.

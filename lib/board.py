@@ -115,6 +115,19 @@ CSS = """
 .kcard.dragging { opacity: 0.35; }
 .kcard label, .kcard button { color: #161616; }
 .kcard .card-title { font-size: 0.95em; font-weight: 700; }
+/* Position badge in the top-left corner: 1 is the next note to do. */
+.kcard .card-rank {
+    font-family: sans-serif;
+    font-size: 0.72em;
+    font-weight: 800;
+    min-width: 1.5em;
+    min-height: 1.5em;
+    border-radius: 999px;
+    background-color: alpha(#161616, 0.12);
+    color: alpha(#161616, 0.75);
+}
+.kcard.note-medium .card-rank { font-size: 0.78em; }
+.kcard.note-big .card-rank { font-size: 0.85em; }
 .kcard .card-meta { font-size: 0.75em; font-weight: 700; opacity: 0.8; }
 .kcard button { min-width: 18px; min-height: 18px; padding: 0; margin: 0; }
 .kcard button image { -gtk-icon-size: 11px; }
@@ -228,7 +241,12 @@ class CardWidget(Gtk.Box):
         self.set_margin_bottom(MAX_SHIFT - card["dy"])
         self.set_vexpand(False)  # stay square even when alone in a column
 
-        top = Gtk.Box(spacing=2)
+        top = Gtk.Box(spacing=4)
+        # Position in the column, in reading order (set by Column._place).
+        self.rank = Gtk.Label(valign=Gtk.Align.START)
+        self.rank.add_css_class("card-rank")
+        self.rank.add_css_class("numeric")
+        top.append(self.rank)
         self.title = Gtk.Label(
             label=card["title"], xalign=0, yalign=0, wrap=True, hexpand=True,
             wrap_mode=2,  # WORD_CHAR
@@ -302,6 +320,9 @@ class CardWidget(Gtk.Box):
         self.add_controller(drag)
 
         self.refresh(card)
+
+    def set_rank(self, n):
+        self.rank.set_label(str(n))
 
     def set_note_size(self, size):
         self.set_size_request(size, size)
@@ -502,6 +523,7 @@ class Column(Gtk.Box):
             self.list.attach(self.placeholder, 0, 0, 1, 1)
         for i, w in enumerate(self._cards):
             w.set_note_size(size)
+            w.set_rank(i + 1)
             self.list.attach(w, i % per_row, i // per_row, 1, 1)
 
     # GtkBox sizes itself through a layout manager, so a Python

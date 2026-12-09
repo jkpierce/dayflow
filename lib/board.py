@@ -105,6 +105,17 @@ CSS = """
 .kcard.dragging { opacity: 0.35; }
 .kcard label, .kcard button { color: #161616; }
 .kcard .card-title { font-size: 0.95em; font-weight: 700; }
+.kcard entry.inline-edit {
+    min-height: 0;
+    padding: 0 3px;
+    border-radius: 3px;
+    background-color: alpha(white, 0.6);
+    color: #161616;
+    font-family: inherit;
+    font-weight: 700;
+    font-size: 0.95em;
+    box-shadow: inset 0 0 0 1px alpha(#161616, 0.35);
+}
 /* Position badge in the top-left corner: 1 is the next note to do. */
 .kcard .card-rank {
     font-family: sans-serif;
@@ -217,6 +228,66 @@ def short_clock(seconds):
     return f"{h}:{m:02}:{s:02}" if h else f"{m:02}:{s:02}"
 
 
+class InlineEdit(Gtk.Stack):
+    """Shows `label`; a click on it swaps in a text box to change it.
+    Enter or clicking away saves (calls on_commit(text)), Esc cancels."""
+
+    def __init__(self, label, on_commit, width_chars=None, digits=False, tooltip=None):
+        super().__init__(transition_type=Gtk.StackTransitionType.NONE,
+                         hhomogeneous=False, vhomogeneous=False,
+                         hexpand=label.get_hexpand(), valign=label.get_valign())
+        self.label = label
+        self.on_commit = on_commit
+        self.entry = Gtk.Entry(valign=Gtk.Align.START)
+        self.entry.add_css_class("inline-edit")
+        if width_chars:
+            self.entry.set_width_chars(width_chars)
+            self.entry.set_max_width_chars(width_chars)
+        if digits:
+            self.entry.set_input_purpose(Gtk.InputPurpose.DIGITS)
+            self.entry.set_alignment(0.5)
+        self.add_named(label, "label")
+        self.add_named(self.entry, "edit")
+        label.set_cursor_from_name("text" if not digits else "pointer")
+        if tooltip:
+            label.set_tooltip_text(tooltip)
+        self._editing = False
+
+        click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
+        click.connect("released", self._on_click)
+        label.add_controller(click)
+        self.entry.connect("activate", lambda *_: self.finish(True))
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._on_key)
+        self.entry.add_controller(keys)
+        focus = Gtk.EventControllerFocus()
+        focus.connect("leave", lambda *_: self.finish(True))
+        self.entry.add_controller(focus)
+
+    def _on_click(self, gesture, n_press, x, y):
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        self._editing = True
+        self.entry.set_text(self.label.get_text())
+        self.set_visible_child_name("edit")
+        self.entry.grab_focus()  # selects all, so typing replaces it
+
+    def _on_key(self, ctrl, keyval, keycode, state):
+        if keyval == Gdk.KEY_Escape:
+            self.finish(False)
+            return True
+        return False
+
+    def finish(self, save):
+        if not self._editing:
+            return
+        self._editing = False
+        text = self.entry.get_text().strip()
+        self.set_visible_child_name("label")
+        if save and text and text != self.label.get_text():
+            # After this event: saving re-renders the board, replacing us.
+            GLib.idle_add(lambda: (self.on_commit(text), False)[1])
+
+
 class CardWidget(Gtk.Box):
     def __init__(self, win, card):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=3)
@@ -241,7 +312,10 @@ class CardWidget(Gtk.Box):
         self.rank = Gtk.Label(valign=Gtk.Align.START)
         self.rank.add_css_class("card-rank")
         self.rank.add_css_class("numeric")
-        top.append(self.rank)
+        # Click the number and type a new one to move the note there.
+        top.append(InlineEdit(self.rank, lambda t: win.set_rank(self.card_id, t),
+                              width_chars=2, digits=True,
+                              tooltip="Click to type a new position"))
         self.title = Gtk.Label(
             label=card["title"], xalign=0, yalign=0, wrap=True, hexpand=True,
             wrap_mode=2,  # WORD_CHAR
@@ -250,7 +324,9 @@ class CardWidget(Gtk.Box):
         )
         top.set_vexpand(True)
         self.title.add_css_class("card-title")
-        top.append(self.title)
+        # Click the text to edit it in place.
+        top.append(InlineEdit(self.title, lambda t: win.rename(self.card_id, t),
+                              tooltip="Click to edit"))
         self.set_note_size(NOTE_MAX)
 
         menu = Gio.Menu()
@@ -1317,6 +1393,33 @@ class BoardWindow(Adw.ApplicationWindow):
 
         dlg.connect("response", on_response)
         dlg.present(self)
+
+    def set_rank(self, card_id, text):
+        """Move a note to position `text` (1 = first) in its own column."""
+        card = self.board.get(card_id)
+        if not card:
+            return
+        try:
+            n = int(text)
+        except ValueError:
+            self.toast(f"“{text}” isn't a number")
+            self.render()
+            return
+        count = len(self.board.column(card["column"]))
+        n = max(1, min(n, count))
+        self.move(card_id, card["column"], n - 1)
+
+    def rename(self, card_id, title):
+        card = self.board.get(card_id)
+        title = " ".join(title.split())
+        if not card or not title or title == card["title"]:
+            return
+        old = card["title"]
+        card["title"] = title
+        self.worker.submit(self._tw, tasks.modify_task, card, title, None)
+        if card.get("running_since"):
+            self.worker.submit(tracker.retitle_active, old, title, TIMEW_TAG)
+        self._commit()
 
     def retime_dialog(self, card_id):
         """Ask for a new time, then start the note over from zero with it."""

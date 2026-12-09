@@ -155,3 +155,22 @@ def stop_tracking_at(task_description, when):
     result = subprocess.run(["timew", "stop", stamp], capture_output=True,
                             stdin=subprocess.DEVNULL, text=True)
     return result.returncode == 0
+
+
+def retitle_active(old_title, new_title, *extra_tags):
+    """If the open interval is tracking `old_title`, retag it to `new_title`
+    (keeping `extra_tags`), so a renamed note's time stays under its name."""
+    import json
+
+    result = subprocess.run(["timew", "get", "dom.active.json"],
+                            capture_output=True, stdin=subprocess.DEVNULL, text=True)
+    try:
+        active = json.loads(result.stdout)
+    except ValueError:
+        return False
+    if old_title not in active.get("tags", []):
+        return False
+    result = subprocess.run(["timew", "retag", f"@{active.get('id', 1)}",
+                             new_title, *extra_tags],
+                            capture_output=True, stdin=subprocess.DEVNULL, text=True)
+    return result.returncode == 0

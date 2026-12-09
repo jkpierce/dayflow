@@ -52,7 +52,9 @@ your eye on what you're working on, To Do notes are dimmed a little and Done not
 room and shrink into 2–4 per row as it fills up, and each lands at a slightly random angle
 whenever you move it.
 Each note has a small number in its top-left corner: its place in the column, counted
-from the top left in reading order, so 1 in To Do is what's next.
+from the top left in reading order, so 1 in To Do is what's next. **Click the number** and
+type a new one to move the note there, and **click a note's text** to edit it in place
+(Enter or clicking away saves, Esc cancels).
 
 - **Add a note**: type `30min | Write documentation` in the box and press Enter.
 - **Drag notes into Doing** to line up what you're working on; they wait there without

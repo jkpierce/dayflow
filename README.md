@@ -58,6 +58,11 @@ from the top left in reading order, so 1 in To Do is what's next.
 - **Drag notes into Doing** to line up what you're working on; they wait there without
   starting. **Press ▶** on a note (or in the top panel) to start its timer and Timewarrior
   tracking. Only one note runs at a time; starting another pauses the first.
+- **WIP limit**: Doing holds at most 2 notes (its work-in-progress limit), shown in its
+  header as `1/2`. Adding a third is refused with a reminder to finish or move one back
+  first, and an **Add anyway** button for when you really mean it; the count turns red
+  while Doing is over its limit. Change it (or set 0 for no limit) in the main menu under
+  **Doing limit (WIP)…**.
 - **When nothing is running**, the top panel shows the note that's ready with a short
   nudge to start it, and its ▶ pulses. After 10 minutes with nothing running you get a
   quiet reminder notification, at most every 30 minutes.

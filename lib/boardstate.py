@@ -14,6 +14,7 @@ DEFAULT_ESTIMATE = 30 * 60
 MAX_TILT = 12  # in quarter degrees: notes tilt up to +/-3 degrees
 MAX_SHIFT = 6  # pixels a note may sit off its grid spot
 TIMEW_TAG = "dayflow"
+DEFAULT_WIP_LIMIT = 2  # most notes allowed in Doing at once (0 = no limit)
 
 # The board's GApplication id; DAYFLOW_APP_ID lets a second, separate board
 # run (e.g. for testing).
@@ -42,6 +43,7 @@ class Board:
         self.path = path
         self.cards = []
         self.saved_at = None  # when a board/timer last saved (a heartbeat)
+        self.wip_limit = DEFAULT_WIP_LIMIT
         self.last_text = None  # what we last read or wrote
         self.load()
 
@@ -52,6 +54,7 @@ class Board:
             data = json.loads(text)
             self.cards = data.get("cards", [])
             self.saved_at = data.get("saved_at")
+            self.wip_limit = int(data.get("wip_limit", DEFAULT_WIP_LIMIT))
         except FileNotFoundError:
             self.cards = []
         except (OSError, ValueError) as e:
@@ -69,6 +72,7 @@ class Board:
         tmp = self.path.with_suffix(".tmp")
         self.saved_at = time.time()
         text = json.dumps({"version": 1, "saved_at": self.saved_at,
+                           "wip_limit": self.wip_limit,
                            "cards": self.cards}, indent=2)
         tmp.write_text(text)
         os.replace(tmp, self.path)
@@ -80,6 +84,10 @@ class Board:
             return self.path.read_text() != self.last_text
         except OSError:
             return False
+
+    def doing_full(self):
+        """True when Doing already holds its WIP limit of notes."""
+        return bool(self.wip_limit) and len(self.column("doing")) >= self.wip_limit
 
     def get(self, card_id):
         return next((c for c in self.cards if c["id"] == card_id), None)

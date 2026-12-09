@@ -157,6 +157,7 @@ progressbar.overtime > trough > progress { background-color: var(--error-bg-colo
 }
 .now.waiting .now-play { animation: play-nudge 1.6s ease-out infinite; }
 .now-clock { font-size: 2.2em; font-weight: 800; }
+.wip-over { color: var(--error-color, #e01b24); font-weight: 800; }
 """
 
 
@@ -543,9 +544,24 @@ class Column(Gtk.Box):
         self._layout = self._pick_layout() or self._layout
         self._place()
         total = sum(c["estimate"] for c in cards)
-        self.summary.set_label(
-            f"{len(cards)} · {human_duration(total)}" if cards else ""
-        )
+        limit = self.win.board.wip_limit if self.col == "doing" else 0
+        if limit:
+            # WIP limit: "1/2 · 45m", red when over it.
+            text = f"{len(cards)}/{limit}"
+            if cards:
+                text += f" · {human_duration(total)}"
+            self.summary.set_tooltip_text(
+                f"WIP limit: at most {limit} note{'s' if limit != 1 else ''} in Doing")
+        else:
+            text = f"{len(cards)} · {human_duration(total)}" if cards else ""
+        self.summary.set_label(text)
+        over = bool(limit) and len(cards) > limit
+        if over:
+            self.summary.remove_css_class("dim-label")
+            self.summary.add_css_class("wip-over")
+        else:
+            self.summary.add_css_class("dim-label")
+            self.summary.remove_css_class("wip-over")
 
 
 def _minutes(seconds):
@@ -817,6 +833,7 @@ class BoardWindow(Adw.ApplicationWindow):
         menu.append("Pull +today tasks from Taskwarrior", "win.pull-today")
         menu.append("Clear Done column", "win.clear-done")
         menu.append("History", "win.history")
+        menu.append("Doing limit (WIP)…", "win.wip-limit")
         menu.append("Clear all notes…", "win.clear-all")
         menu.append("Open board file location", "win.open-folder")
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic",
@@ -906,6 +923,7 @@ class BoardWindow(Adw.ApplicationWindow):
         add("clear-done", lambda *_: self.clear_done())
         add("clear-all", lambda *_: self.clear_all_dialog())
         add("history", lambda *_: HistoryDialog(self).present(self))
+        add("wip-limit", lambda *_: self.wip_dialog())
         self.get_application().set_accels_for_action("win.history", ["<Ctrl>h"])
         # Disabled unless ringing, so Esc still closes dialogs normally.
         self._stop_action = add("stop-alarm", lambda *_: self.stop_alarm())
@@ -1067,6 +1085,12 @@ class BoardWindow(Adw.ApplicationWindow):
         self.toast(text.splitlines()[0][:160] if text else "Error")
         return False
 
+    def toast_action(self, text, label, callback, timeout=6):
+        toast = Adw.Toast(title=GLib.markup_escape_text(text), timeout=timeout,
+                          button_label=label)
+        toast.connect("button-clicked", lambda *_: callback())
+        self.toasts.add_toast(toast)
+
     def toast(self, text, timeout=4):
         self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text),
                                         timeout=timeout))
@@ -1105,18 +1129,21 @@ class BoardWindow(Adw.ApplicationWindow):
             card["alerted"] = False
         self.worker.submit(tracker.start_tracking, card["title"], TIMEW_TAG)
 
-    def toggle(self, card_id):
-        if card_id == self.alarm_card:
-            self.stop_alarm()
+    def toggle(self, card_id, force=False):
         card = self.board.get(card_id)
         if not card:
             return
+        if not card.get("running_since") and not force and self._over_wip(
+                card, lambda: self.toggle(card_id, force=True), "Start anyway"):
+            return
+        if card_id == self.alarm_card:
+            self.stop_alarm()
         if card.get("running_since"):
             self._pause(card)
             self._commit()
         else:
             if card["column"] != "doing":
-                self.move(card_id, "doing")
+                self.move(card_id, "doing", force=True)
             self._start(card)
             self._commit()
 
@@ -1149,12 +1176,26 @@ class BoardWindow(Adw.ApplicationWindow):
             card["alerted"] = False
         self._commit()
 
-    def move(self, card_id, col, index=None):
-        if card_id == self.alarm_card:
-            self.stop_alarm()
+    def _over_wip(self, card, retry, label):
+        """If `card` would push Doing past its WIP limit, say so (with a
+        button to do it anyway, which calls `retry`) and return True."""
+        if card["column"] == "doing" or not self.board.doing_full():
+            return False
+        n = self.board.wip_limit
+        self.toast_action(f"Doing is full ({n}/{n}). Finish one or move it back first.",
+                          label, retry)
+        return True
+
+    def move(self, card_id, col, index=None, force=False):
         card = self.board.get(card_id)
         if not card or col not in self.columns:
             return False
+        if col == "doing" and not force and self._over_wip(
+                card, lambda: self.move(card_id, col, index, force=True), "Add anyway"):
+            self.render()  # put a dragged note back where it was
+            return False
+        if card_id == self.alarm_card:
+            self.stop_alarm()
         old = card["column"]
         self.board.place(card, col, index)
         card.update(random_pose())  # every move lands at a new little angle
@@ -1254,6 +1295,29 @@ class BoardWindow(Adw.ApplicationWindow):
         dlg.connect("response", on_response)
         dlg.present(self)
 
+    def wip_dialog(self):
+        spin = Gtk.SpinButton.new_with_range(0, 9, 1)
+        spin.set_value(self.board.wip_limit)
+        spin.set_halign(Gtk.Align.CENTER)
+        dlg = Adw.AlertDialog(
+            heading="Doing limit",
+            body="The most notes allowed in Doing at once (its WIP limit). "
+                 "0 means no limit.")
+        dlg.set_extra_child(spin)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("save", "Save")
+        dlg.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("save")
+        dlg.set_close_response("cancel")
+
+        def on_response(d, response):
+            if response == "save":
+                self.board.wip_limit = int(spin.get_value())
+                self._commit()
+
+        dlg.connect("response", on_response)
+        dlg.present(self)
+
     def retime_dialog(self, card_id):
         """Ask for a new time, then start the note over from zero with it."""
         card = self.board.get(card_id)
@@ -1286,10 +1350,13 @@ class BoardWindow(Adw.ApplicationWindow):
         dlg.present(self)
         entry.grab_focus()
 
-    def retime(self, card_id, seconds):
+    def retime(self, card_id, seconds, force=False):
         """Set a note's time and run it from zero (moving it to Doing)."""
         card = self.board.get(card_id)
         if not card or seconds <= 0:
+            return
+        if not force and self._over_wip(
+                card, lambda: self.retime(card_id, seconds, force=True), "Restart anyway"):
             return
         if card_id == self.alarm_card:
             self.stop_alarm()
@@ -1300,7 +1367,7 @@ class BoardWindow(Adw.ApplicationWindow):
         self.worker.submit(self._tw, tasks.modify_task, card, card["title"],
                            to_iso_duration(seconds))
         if card["column"] != "doing":
-            self.move(card_id, "doing", 0)
+            self.move(card_id, "doing", 0, force=True)
             self._start(card)
             self._commit()
         elif card.get("running_since"):

@@ -161,7 +161,7 @@ progressbar.overtime > trough > progress { background-color: var(--error-bg-colo
     padding: 12px 16px;
 }
 .now.idle { background-color: alpha(var(--window-fg-color), 0.04); }
-.now-nudge { color: var(--accent-color); font-weight: 600; }
+.now-nudge { color: var(--error-color, #e01b24); font-weight: 700; }
 @keyframes play-nudge {
     from { box-shadow: 0 0 0 0 alpha(var(--accent-bg-color), 0.7); }
     to   { box-shadow: 0 0 0 10px alpha(var(--accent-bg-color), 0); }
@@ -719,19 +719,12 @@ class HistoryDialog(Adw.Dialog):
         return False
 
 
-# Gentle nudges shown when nothing is running. One is picked per note (so it
-# doesn't flicker), worded to make starting feel small.
-NUDGES = [
-    "Starting is the hardest part. Just five minutes?",
-    "No need to finish it. Just begin.",
-    "Do the first tiny step, then see how it feels.",
-    "Future you will be glad you started. Press play?",
-    "A few minutes of messy progress beats none.",
-]
+# Shown in the top panel (in red) whenever nothing is running.
+NUDGE_TEXT = "All tasks stopped. Start a task."
 
 
 def nudge_for(card):
-    return NUDGES[sum(map(ord, card["id"])) % len(NUDGES)]
+    return NUDGE_TEXT
 
 
 class NowPanel(Gtk.Box):

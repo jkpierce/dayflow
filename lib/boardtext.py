@@ -27,7 +27,8 @@ import tempfile
 import time
 
 from lib import tasks, tracker
-from lib.boardstate import COLUMNS, STATE_PATH, Board, new_card, random_pose
+from lib.boardstate import (COLUMNS, DEFAULT_ESTIMATE, STATE_PATH, Board,
+                            new_card, random_pose)
 from lib.tasklist import parse_line
 from lib.timer import human_duration, to_iso_duration
 
@@ -75,7 +76,7 @@ def parse_text(text):
             if "|" in line:
                 seconds, title = parse_line(line)
             else:
-                seconds, title = 25 * 60, line
+                seconds, title = DEFAULT_ESTIMATE, line
         except ValueError as e:
             errors.append((n, line, str(e)))
             continue

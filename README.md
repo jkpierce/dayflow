@@ -19,6 +19,7 @@ notifications and an alarm sound when a note's time is up.
 | `./edit-board.sh` | `dayflow-edit` | Edit the notes as text in your editor |
 | `./start.sh` | `dayflow-timer` | Run the notes in the terminal timer |
 | `./install-board.sh` | | Add "Dayflow Board" to the GNOME app grid |
+| `./telegram-setup.sh` | | Add notes by messaging a Telegram bot |
 
 ## Editing the notes (`dayflow-edit`)
 
@@ -74,6 +75,39 @@ whenever you move it.
 - Closing the window pauses the running note so Timewarrior doesn't track overnight.
 
 On Wayland, use GNOME's window menu → *Always on Top* to keep it above other windows.
+
+## Add notes from your phone (Telegram)
+
+Message a private Telegram bot and the notes land in To Do, whether or not the board
+is open.
+
+```
+45min | Email Tanguy about the draft
+45min Email Tanguy about the draft
+buy printer paper
+```
+
+One note per line; the `|` is optional, and no time means 30 minutes. The bot replies
+`✓ Added: …` for each note. `/list` shows what's in To Do and Doing.
+
+**Setup (once):**
+
+1. In Telegram, open a chat with **@BotFather**, send `/newbot`, pick a name and a
+   username ending in `bot`. It gives you a token like `123456789:AAE…`.
+2. Run `./telegram-setup.sh`, paste the token, then send the `/start <code>` it shows
+   you to your new bot from your phone.
+
+That pairs your phone (the bot ignores everyone else) and starts a background service,
+`kanban-telegram`, that runs whenever you're logged in. The token and your chat id are
+saved in `~/.config/dayflow/telegram.json`, readable only by you.
+
+- Status / logs: `systemctl --user status kanban-telegram`,
+  `journalctl --user -u kanban-telegram`
+- Re-pair or change the token: run `./telegram-setup.sh` again.
+- Remove: `./telegram-setup.sh --remove`
+
+Messages sent while your computer is off arrive when it's back (Telegram keeps them
+for 24 hours).
 
 ## Terminal timer
 

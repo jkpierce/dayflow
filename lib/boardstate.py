@@ -15,6 +15,10 @@ MAX_TILT = 12  # in quarter degrees: notes tilt up to +/-3 degrees
 MAX_SHIFT = 6  # pixels a note may sit off its grid spot
 TIMEW_TAG = "dayflow"
 
+# The board's GApplication id; DAYFLOW_APP_ID lets a second, separate board
+# run (e.g. for testing). The Telegram bot uses it to find an open board.
+APP_ID = os.environ.get("DAYFLOW_APP_ID", "io.github.jkpierce.DayflowBoard")
+
 COLUMNS = [
     ("todo", "To Do"),
     ("doing", "Doing"),

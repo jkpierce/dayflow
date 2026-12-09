@@ -13,6 +13,7 @@ Run with the system Python (it needs PyGObject / GTK 4 / libadwaita):
     ./board.sh
 """
 
+import json
 import os
 import queue
 import sys
@@ -28,6 +29,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
 
 from lib import notify, tasks, topbar, tracker  # noqa: E402
 from lib.boardstate import (  # noqa: E402
+    APP_ID,
     COLUMNS,
     DEFAULT_ESTIMATE,
     MAX_SHIFT,
@@ -47,8 +49,6 @@ from lib.timer import (  # noqa: E402
 )
 
 
-# DAYFLOW_APP_ID lets a second, separate board run (e.g. for testing).
-APP_ID = os.environ.get("DAYFLOW_APP_ID", "io.github.jkpierce.DayflowBoard")
 EXTEND_STEP = 5 * 60
 # Notes are square. They stay big in a single stack and shrink into more
 # notes per row only when a column gets too full to show them all.
@@ -1245,7 +1245,26 @@ class BoardApp(Adw.Application):
         quit_action.connect("activate", lambda *_: self._quit())
         self.add_action(quit_action)
         self.set_accels_for_action("app.quit", ["<Ctrl>q"])
+        # The Telegram bot (lib/telegram_bot.py) hands notes to an open board
+        # through this action, as JSON [[seconds, title], ...].
+        add_notes = Gio.SimpleAction.new("add-notes", GLib.VariantType.new("s"))
+        add_notes.connect("activate", self._on_add_notes)
+        self.add_action(add_notes)
         self.set_accels_for_action("window.close", ["<Ctrl>w"])
+
+    def _on_add_notes(self, action, param):
+        win = self.get_active_window() or next(iter(self.get_windows()), None)
+        if not win:
+            return
+        try:
+            notes = [(int(s), str(t)) for s, t in json.loads(param.get_string())]
+        except (ValueError, TypeError) as e:
+            print(f"dayflow: bad add-notes request: {e}", file=sys.stderr)
+            return
+        if notes:
+            win.add_cards(notes)
+            names = ", ".join(t for _, t in notes)
+            win.toast(f"From your phone: {names}")
 
     def _quit(self):
         for w in self.get_windows():

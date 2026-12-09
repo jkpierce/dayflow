@@ -13,7 +13,6 @@ Run with the system Python (it needs PyGObject / GTK 4 / libadwaita):
     ./board.sh
 """
 
-import json
 import os
 import queue
 import sys
@@ -1245,26 +1244,7 @@ class BoardApp(Adw.Application):
         quit_action.connect("activate", lambda *_: self._quit())
         self.add_action(quit_action)
         self.set_accels_for_action("app.quit", ["<Ctrl>q"])
-        # The Telegram bot (lib/telegram_bot.py) hands notes to an open board
-        # through this action, as JSON [[seconds, title], ...].
-        add_notes = Gio.SimpleAction.new("add-notes", GLib.VariantType.new("s"))
-        add_notes.connect("activate", self._on_add_notes)
-        self.add_action(add_notes)
         self.set_accels_for_action("window.close", ["<Ctrl>w"])
-
-    def _on_add_notes(self, action, param):
-        win = self.get_active_window() or next(iter(self.get_windows()), None)
-        if not win:
-            return
-        try:
-            notes = [(int(s), str(t)) for s, t in json.loads(param.get_string())]
-        except (ValueError, TypeError) as e:
-            print(f"dayflow: bad add-notes request: {e}", file=sys.stderr)
-            return
-        if notes:
-            win.add_cards(notes)
-            names = ", ".join(t for _, t in notes)
-            win.toast(f"From your phone: {names}")
 
     def _quit(self):
         for w in self.get_windows():

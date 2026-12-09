@@ -13,6 +13,7 @@ Run with the system Python (it needs PyGObject / GTK 4 / libadwaita):
     ./board.sh
 """
 
+import datetime
 import os
 import queue
 import sys
@@ -26,7 +27,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
 
-from lib import notify, tasks, topbar, tracker  # noqa: E402
+from lib import history, notify, tasks, topbar, tracker  # noqa: E402
 from lib.boardstate import (  # noqa: E402
     APP_ID,
     COLUMNS,
@@ -531,6 +532,85 @@ class Column(Gtk.Box):
         )
 
 
+def _minutes(seconds):
+    """Rounded to minutes for the history: '1h 05m', '12m', '<1m'."""
+    m = int(round(seconds / 60))
+    if seconds and m == 0:
+        return "<1m"
+    h, m = divmod(m, 60)
+    return f"{h}h {m:02}m" if h else f"{m}m"
+
+
+def _day_name(day):
+    today = datetime.date.today()
+    if day == today:
+        return "Today"
+    if day == today - datetime.timedelta(days=1):
+        return "Yesterday"
+    fmt = "%A %-d %B" if day.year == today.year else "%A %-d %B %Y"
+    return day.strftime(fmt)
+
+
+class HistoryDialog(Adw.Dialog):
+    """Completed notes by day, from Taskwarrior and Timewarrior."""
+
+    def __init__(self, win):
+        super().__init__(title="History", content_width=520, content_height=640)
+        self.view = Adw.ToolbarView()
+        self.view.add_top_bar(Adw.HeaderBar())
+        spinner = Adw.Spinner(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
+                              width_request=32, height_request=32)
+        self.view.set_content(spinner)
+        self.set_child(self.view)
+        win.worker.submit(self._load)  # after any queued Taskwarrior writes
+
+    def _load(self):
+        try:
+            notes = history.load()
+        except Exception as e:
+            GLib.idle_add(self._show_error, str(e))
+            return
+        GLib.idle_add(self._fill, notes)
+
+    def _show_error(self, text):
+        self.view.set_content(Adw.StatusPage(
+            icon_name="dialog-warning-symbolic", title="Couldn't load history",
+            description=GLib.markup_escape_text(text)))
+        return False
+
+    def _fill(self, notes):
+        if not notes:
+            self.view.set_content(Adw.StatusPage(
+                icon_name="document-open-recent-symbolic", title="Nothing finished yet",
+                description="Notes you move to Done show up here, by day."))
+            return False
+        page = Adw.PreferencesPage()
+        total = sum(n["tracked"] for n in notes)
+        summary = Adw.PreferencesGroup(
+            description=f"{len(notes)} notes finished · {_minutes(total)} tracked in all")
+        page.add(summary)
+        for day, items in history.by_day(notes):
+            tracked = sum(n["tracked"] for n in items)
+            group = Adw.PreferencesGroup(
+                title=_day_name(day),
+                description=f"{len(items)} done · {_minutes(tracked)} tracked")
+            for n in items:
+                sub = n["done"].strftime("%H:%M")
+                if n["estimate"]:
+                    sub += f" · estimate {_minutes(n['estimate'])}"
+                row = Adw.ActionRow(title=n["title"], subtitle=sub, use_markup=False)
+                row.set_title_lines(2)
+                time_label = Gtk.Label(label=_minutes(n["tracked"]) if n["tracked"] else "–")
+                time_label.add_css_class("numeric")
+                if n["estimate"] and n["tracked"] > n["estimate"] * 1.25:
+                    time_label.add_css_class("warning")  # well over the estimate
+                row.add_suffix(time_label)
+                group.add(row)
+            page.add(group)
+        self.view.set_content(page)
+        return False
+
+
 class NowPanel(Gtk.Box):
     """The big 'what am I doing right now' strip above the board."""
 
@@ -679,6 +759,7 @@ class BoardWindow(Adw.ApplicationWindow):
         menu.append("Import tasks.txt…", "win.import-file")
         menu.append("Pull +today tasks from Taskwarrior", "win.pull-today")
         menu.append("Clear Done column", "win.clear-done")
+        menu.append("History", "win.history")
         menu.append("Clear all notes…", "win.clear-all")
         menu.append("Open board file location", "win.open-folder")
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic",
@@ -687,6 +768,9 @@ class BoardWindow(Adw.ApplicationWindow):
                                tooltip_text="Clear all notes…",
                                action_name="win.clear-all")
         header.pack_end(clear_all)
+        header.pack_end(Gtk.Button(icon_name="document-open-recent-symbolic",
+                                   tooltip_text="History of finished notes (Ctrl+H)",
+                                   action_name="win.history"))
         view.add_top_bar(header)
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
@@ -763,6 +847,8 @@ class BoardWindow(Adw.ApplicationWindow):
         add("pull-today", lambda *_: self.pull_today())
         add("clear-done", lambda *_: self.clear_done())
         add("clear-all", lambda *_: self.clear_all_dialog())
+        add("history", lambda *_: HistoryDialog(self).present(self))
+        self.get_application().set_accels_for_action("win.history", ["<Ctrl>h"])
         # Disabled unless ringing, so Esc still closes dialogs normally.
         self._stop_action = add("stop-alarm", lambda *_: self.stop_alarm())
         self._stop_action.set_enabled(False)

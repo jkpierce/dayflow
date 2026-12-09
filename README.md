@@ -73,6 +73,11 @@ whenever you move it.
   paused, ⏰ while the alarm rings, `+` in overtime). Click it for a menu: show the board,
   pause/resume, +5 min, reset, done, stop alarm. It uses Ubuntu's AppIndicator extension
   (on by default); on other desktops, enable an AppIndicator/KStatusNotifierItem extension.
+- **History** (the clock button, the main menu, or Ctrl+H): every note you've finished,
+  by day, with when you finished it, its estimate and the time tracked on it (amber
+  when well over the estimate), plus daily totals. It's read from Taskwarrior's
+  completed `+dayflow` tasks and Timewarrior, so clearing the Done column doesn't lose
+  anything.
 - Closing the window pauses the running note so Timewarrior doesn't track overnight.
 
 On Wayland, use GNOME's window menu → *Always on Top* to keep it above other windows.

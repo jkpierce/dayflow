@@ -1549,9 +1549,9 @@ class BoardWindow(Adw.ApplicationWindow):
                      "deleted from Taskwarrior.")
         body += (" Completed tasks and time already tracked in Timewarrior are kept."
                  " This can't be undone.")
-        dlg = Adw.AlertDialog(heading="Clear all notes?", body=body)
-        dlg.add_response("cancel", "Cancel")
-        dlg.add_response("clear", "Clear All")
+        dlg = Adw.AlertDialog(heading="Are you sure?", body=body)
+        dlg.add_response("cancel", "No")
+        dlg.add_response("clear", "Yes")
         dlg.set_response_appearance("clear", Adw.ResponseAppearance.DESTRUCTIVE)
         dlg.set_default_response("cancel")
         dlg.set_close_response("cancel")

@@ -159,6 +159,8 @@ CSS = """
     font-family: "Comic Sans MS", "Comic Neue", "Comic Sans", cursive; }
 .kcard.done .card-title { text-decoration-line: line-through; opacity: 0.7; }
 .kcard button:hover { background-color: alpha(#161616, 0.12); }
+/* Click a progress bar to set how much is done; padding makes it easier to hit. */
+progressbar.seekable { padding: 5px 0; }
 /* GTK's progress bar wants 150px; let it shrink with small notes. */
 .kcard progressbar, .kcard progressbar > trough { min-width: 0; }
 .kcard progressbar > trough { background-color: alpha(#161616, 0.15); min-height: 4px; border-radius: 2px; }
@@ -242,6 +244,24 @@ def short_clock(seconds):
     h, rem = divmod(seconds, 3600)
     m, s = divmod(rem, 60)
     return f"{h}:{m:02}:{s:02}" if h else f"{m:02}:{s:02}"
+
+
+def seekable(bar, on_seek):
+    """Clicking `bar` calls on_seek(fraction of its width clicked)."""
+    bar.add_css_class("seekable")
+    bar.set_cursor_from_name("pointer")
+    bar.set_tooltip_text("Click to move the timer forward to here "
+                         "(for time you forgot to record)")
+    click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
+
+    def on_click(gesture, n_press, x, y):
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        width = bar.get_width()
+        if width > 0:
+            on_seek(min(1.0, max(0.0, x / width)))
+
+    click.connect("released", on_click)
+    bar.add_controller(click)
 
 
 class InlineEdit(Gtk.Stack):
@@ -407,6 +427,7 @@ class CardWidget(Gtk.Box):
         self.append(bottom)
 
         self.progress = Gtk.ProgressBar()
+        seekable(self.progress, lambda f: win.advance_to(self.card_id, f))
         self.progress.set_visible(card["column"] == "doing")
         self.append(self.progress)
 
@@ -875,6 +896,7 @@ class NowPanel(Gtk.Box):
         self.title = Gtk.Label(xalign=0, wrap=True)
         self.title.add_css_class("title-3")
         self.progress = Gtk.ProgressBar(margin_top=4)
+        seekable(self.progress, lambda f: self.card_id and win.advance_to(self.card_id, f))
         self.nudge = Gtk.Label(xalign=0, wrap=True)
         self.nudge.add_css_class("now-nudge")
         text.append(self.caption)
@@ -1451,6 +1473,37 @@ class BoardWindow(Adw.ApplicationWindow):
         if card.get("running_since"):
             card["running_since"] = time.time()
         self._commit()
+
+    def advance_to(self, card_id, fraction):
+        """Move the note's timer forward to `fraction` of its estimate, for
+        time worked but not recorded. Never moves it back."""
+        card = self.board.get(card_id)
+        if not card:
+            return
+        now = time.time()
+        elapsed = Board.elapsed(card, now)
+        new = fraction * Board.target(card)
+        added = new - elapsed
+        if added < 1:
+            self.toast("Click further along the bar to add time")
+            return
+        card["spent"] = card.get("spent", 0.0) + added
+        if new >= Board.target(card):
+            card["alerted"] = True  # set by hand: no time's-up alarm for it
+        # Timewarrior: the missed time ends where the open timer (this note's
+        # or another's) started, or now if nothing is running.
+        running = self.board.running()
+        end = (running or {}).get("running_since") or now
+        title = card["title"]
+
+        def record():
+            if not tracker.add_interval(title, end - added, end, TIMEW_TAG):
+                GLib.idle_add(self.toast, "Timer moved forward; not added to "
+                              "Timewarrior (it overlaps other tracked time)")
+
+        self.worker.submit(record)
+        self._commit()
+        self.toast(f"Added {human_duration(int(added))} to {title}")
 
     def extend(self, card_id):
         if card_id == self.alarm_card:

@@ -174,3 +174,18 @@ def retitle_active(old_title, new_title, *extra_tags):
                              new_title, *extra_tags],
                             capture_output=True, stdin=subprocess.DEVNULL, text=True)
     return result.returncode == 0
+
+
+def add_interval(task_description, start, end, *extra_tags):
+    """Record already-finished time (epoch seconds start..end) under the
+    note's title. Refuses, rather than overwrite, if it overlaps other
+    tracked time. Returns True if it was recorded."""
+    from datetime import datetime, timezone
+
+    def stamp(t):
+        return datetime.fromtimestamp(t, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+    result = subprocess.run(["timew", "track", stamp(start), "-", stamp(end),
+                             task_description, *extra_tags],
+                            capture_output=True, stdin=subprocess.DEVNULL, text=True)
+    return result.returncode == 0

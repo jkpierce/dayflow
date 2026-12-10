@@ -82,6 +82,11 @@ type a new one to move the note there, and **rest the pointer on a note's text**
   then shows the notes inside, and **← Back** returns. Double-click the folder's name
   (inside it) to rename it. To take a note out, right-click it and Move to To Do, or drag
   it to Doing. In `dayflow-edit` these notes are under `## Later`.
+- **Forgot to start the timer?** Click a note's progress bar (or the big one in the top
+  panel) to move its timer forward to that point, e.g. halfway on a 30-minute note = 15
+  minutes done. It only moves forward. The added time also goes into Timewarrior, just
+  before the running timer started (or before now if nothing runs); if that would
+  overlap other tracked time, the board says so and leaves Timewarrior alone.
 - **Drag a note into Done** (or press ✓) to stop tracking and mark the task completed.
   Dragging it back out reopens the task.
 - **Right-click a note** (or use its **⋮** menu) to edit, reset, move or delete it, or

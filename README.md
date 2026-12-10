@@ -53,7 +53,7 @@ room and shrink into 2–4 per row as it fills up, and each lands at a slightly 
 whenever you move it.
 Each note has a small number in its top-left corner: its place in the column, counted
 from the top left in reading order, so 1 in To Do is what's next. **Click the number** and
-type a new one to move the note there, and **click a note's text** to edit it in place
+type a new one to move the note there, and **double-click a note's text** to edit it in place
 (Enter or clicking away saves, Esc cancels).
 
 - **Add a note**: type `30min | Write documentation` in the box and press Enter.
@@ -74,6 +74,9 @@ type a new one to move the note there, and **click a note's text** to edit it in
   that **keeps ringing until you stop it**: press the pulsing **Stop alarm** button or
   Esc, or pause, reset, +5 min, or move the note. The note keeps counting into overtime
   (in red) until you finish it.
+- **Sound on/off**: the speaker button at the top right mutes the alarm (and asks the
+  notification not to make a sound), e.g. at night. The notification still shows. It's
+  remembered in the board file, and the terminal timer follows it too.
 - **Drag a note into Done** (or press ✓) to stop tracking and mark the task completed.
   Dragging it back out reopens the task.
 - **Right-click a note** (or use its **⋮** menu) to edit, reset, move or delete it, or

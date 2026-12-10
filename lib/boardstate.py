@@ -44,6 +44,7 @@ class Board:
         self.cards = []
         self.saved_at = None  # when a board/timer last saved (a heartbeat)
         self.wip_limit = DEFAULT_WIP_LIMIT
+        self.sound = True  # the header's sound on/off button
         self.last_text = None  # what we last read or wrote
         self.load()
 
@@ -55,6 +56,7 @@ class Board:
             self.cards = data.get("cards", [])
             self.saved_at = data.get("saved_at")
             self.wip_limit = int(data.get("wip_limit", DEFAULT_WIP_LIMIT))
+            self.sound = bool(data.get("sound", True))
         except FileNotFoundError:
             self.cards = []
         except (OSError, ValueError) as e:
@@ -73,6 +75,7 @@ class Board:
         self.saved_at = time.time()
         text = json.dumps({"version": 1, "saved_at": self.saved_at,
                            "wip_limit": self.wip_limit,
+                           "sound": self.sound,
                            "cards": self.cards}, indent=2)
         tmp.write_text(text)
         os.replace(tmp, self.path)

@@ -221,13 +221,13 @@ def run_card(runner, card_id, live):
         time.sleep(TICK)
 
 
-def announce_done(card, next_card):
+def announce_done(card, next_card, sound=True):
     if next_card:
         msg = (f"✓ {card['title']}\n\n"
                f"→ Next: {next_card['title']} ({human_duration(Board.target(next_card))})")
     else:
         msg = f"✓ {card['title']}\n\nThat was the last one."
-    alert("Task Complete", msg, urgency="normal")
+    alert("Task Complete", msg, urgency="normal", sound=sound)
 
 
 def main():
@@ -278,7 +278,7 @@ def main():
                 if result == "done":
                     finished += 1
                     nxt = next(iter(runner.queue()), None)
-                    announce_done(current, nxt)
+                    announce_done(current, nxt, runner.board.sound)
                 current = None
 
         time.sleep(1)  # let the last completion sound finish

@@ -14,7 +14,8 @@ def send_notification(
     title,
     message="",
     urgency="normal",
-    timeout=2000
+    timeout=2000,
+    sound=True
 ):
     """
     Send desktop notification using notify-send.
@@ -35,9 +36,10 @@ def send_notification(
         urgency,
         "-t", str(timeout),
         "-p",
-        title,
-        message
     ]
+    if not sound:
+        cmd += ["-h", "boolean:suppress-sound:true"]
+    cmd += [title, message]
 
     result = subprocess.run(cmd, capture_output=True, text=True)
     notif_id = result.stdout.strip()
@@ -94,7 +96,8 @@ def alert(
     send_notification(
         title=title,
         message=message,
-        urgency=urgency
+        urgency=urgency,
+        sound=sound
     )
 
     if sound:

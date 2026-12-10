@@ -209,9 +209,10 @@ class Worker:
         self._thread.join(timeout)
 
 
-def _send_alert(title, message):
+def _send_alert(title, message, sound=True):
     try:
-        notify.send_notification(title, message, urgency="critical", timeout=8000)
+        notify.send_notification(title, message, urgency="critical", timeout=8000,
+                                 sound=sound)
     except Exception as e:
         print(f"dayflow: notification failed: {e}", file=sys.stderr)
 
@@ -229,15 +230,17 @@ def short_clock(seconds):
 
 
 class InlineEdit(Gtk.Stack):
-    """Shows `label`; a click on it swaps in a text box to change it.
+    """Shows `label`; a click (or `presses` clicks) on it swaps in a text box.
     Enter or clicking away saves (calls on_commit(text)), Esc cancels."""
 
-    def __init__(self, label, on_commit, width_chars=None, digits=False, tooltip=None):
+    def __init__(self, label, on_commit, width_chars=None, digits=False, tooltip=None,
+                 presses=1):
         super().__init__(transition_type=Gtk.StackTransitionType.NONE,
                          hhomogeneous=False, vhomogeneous=False,
                          hexpand=label.get_hexpand(), valign=label.get_valign())
         self.label = label
         self.on_commit = on_commit
+        self.presses = presses
         self.entry = Gtk.Entry(valign=Gtk.Align.START)
         self.entry.add_css_class("inline-edit")
         if width_chars:
@@ -265,6 +268,8 @@ class InlineEdit(Gtk.Stack):
         self.entry.add_controller(focus)
 
     def _on_click(self, gesture, n_press, x, y):
+        if n_press < self.presses:
+            return  # e.g. the first click of a double-click
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
         self._editing = True
         self.entry.set_text(self.label.get_text())
@@ -324,9 +329,9 @@ class CardWidget(Gtk.Box):
         )
         top.set_vexpand(True)
         self.title.add_css_class("card-title")
-        # Click the text to edit it in place.
+        # Double-click the text to edit it in place.
         top.append(InlineEdit(self.title, lambda t: win.rename(self.card_id, t),
-                              tooltip="Click to edit"))
+                              tooltip="Double-click to edit", presses=2))
         self.set_note_size(NOTE_MAX)
 
         menu = Gio.Menu()
@@ -909,6 +914,10 @@ class BoardWindow(Adw.ApplicationWindow):
         clear_all = Gtk.Button(icon_name="user-trash-symbolic",
                                tooltip_text="Clear all notes…",
                                action_name="win.clear-all")
+        self.sound_btn = Gtk.ToggleButton(active=self.board.sound)
+        self._show_sound_state()
+        self.sound_btn.connect("toggled", self._on_sound_toggled)
+        header.pack_end(self.sound_btn)
         header.pack_end(clear_all)
         header.pack_end(Gtk.Button(icon_name="document-open-recent-symbolic",
                                    tooltip_text="History of finished notes (Ctrl+H)",
@@ -1076,6 +1085,7 @@ class BoardWindow(Adw.ApplicationWindow):
         if self._ticks % 2 == 0 and self.board.changed_on_disk():
             # dayflow-edit (or another tool) rewrote the board file.
             self.board.load()
+            self.sound_btn.set_active(self.board.sound)
             self.render()
             self.toast("Board updated from dayflow-edit")
         card = self.board.running()
@@ -1126,13 +1136,30 @@ class BoardWindow(Adw.ApplicationWindow):
         nxt = self.board.column("todo")
         msg = f"{card['title']} reached its {human_duration(Board.target(card))} estimate."
         msg += f"\n\n→ Next: {nxt[0]['title']}" if nxt else "\n\nNothing left in To Do."
-        threading.Thread(target=_send_alert, args=("Time's up", msg),
+        threading.Thread(target=_send_alert, args=("Time's up", msg, self.board.sound),
                          daemon=True).start()
+        if not self.board.sound:
+            self.present()
+            return
         self.alarm_card = card["id"]
         self.alarm.start()
         self._stop_action.set_enabled(True)
         self.now.stop_alarm.set_visible(True)
         self.present()  # bring the board forward so the Stop button is at hand
+
+    def _show_sound_state(self):
+        on = self.sound_btn.get_active()
+        self.sound_btn.set_icon_name("audio-volume-high-symbolic" if on
+                                     else "audio-volume-muted-symbolic")
+        self.sound_btn.set_tooltip_text("Sound on (click to mute)" if on
+                                        else "Sound off (click to unmute)")
+
+    def _on_sound_toggled(self, btn):
+        self.board.sound = btn.get_active()
+        self._show_sound_state()
+        if not self.board.sound:
+            self.stop_alarm()
+        self.save()
 
     def stop_alarm(self):
         """Silence the time's-up alarm (the note keeps counting overtime)."""

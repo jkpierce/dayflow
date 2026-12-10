@@ -26,6 +26,9 @@ COLUMNS = [
     ("done", "Done"),
 ]
 
+# Notes set aside for later: shown in a small box under To Do, not a column.
+LATER = ("later", "Later")
+
 STATE_PATH = Path(
     os.environ.get(
         "DAYFLOW_BOARD",

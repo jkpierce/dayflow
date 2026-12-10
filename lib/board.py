@@ -74,6 +74,13 @@ CSS = """
     background-color: alpha(var(--accent-bg-color), 0.10);
 }
 .column-title { font-weight: 800; font-size: 1.05em; }
+.later-box { border: 1px solid alpha(var(--window-fg-color), 0.15); border-radius: 8px;
+    padding: 6px 8px; background-color: alpha(var(--window-fg-color), 0.03); }
+.later-box.drop-hover { border-color: var(--accent-bg-color); }
+.later-title { font-weight: 700; font-size: 0.9em; }
+.later-item { padding: 3px 6px; border-radius: 4px; font-size: 0.9em;
+    background-color: alpha(#ff7eb9, 0.18); }
+.later-item:hover { background-color: alpha(#ff7eb9, 0.35); }
 .column-dot { min-width: 10px; min-height: 10px; border-radius: 5px; }
 .dot-todo  { background-color: var(--light-5, #9a9996); }
 .dot-doing { background-color: var(--accent-bg-color); }
@@ -506,6 +513,85 @@ class CardWidget(Gtk.Box):
                                            else "Resume")
 
 
+class LaterBox(Gtk.Box):
+    """Small box at the bottom of To Do for notes that belong "later".
+    Drag notes in and out; right-click an item for its menu."""
+
+    def __init__(self, win):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4,
+                         margin_top=6)
+        self.win = win
+        self.add_css_class("later-box")
+        head = Gtk.Box(spacing=6)
+        title = Gtk.Label(label="Later", xalign=0)
+        title.add_css_class("later-title")
+        head.append(title)
+        self.count = Gtk.Label(xalign=1, hexpand=True)
+        self.count.add_css_class("dim-label")
+        self.count.add_css_class("numeric")
+        head.append(self.count)
+        self.append(head)
+        self.items = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                    propagate_natural_height=True,
+                                    max_content_height=110)
+        scroll.set_child(self.items)
+        self.append(scroll)
+        self.empty = Gtk.Label(label="Drag notes here for later", xalign=0)
+        self.empty.add_css_class("dim-label")
+        self.empty.add_css_class("caption")
+
+        drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        drop.connect("drop", lambda t, card_id, x, y: (
+            GLib.idle_add(self.win.move, card_id, "later"), True)[1])
+        drop.connect("enter", lambda *_: (self.add_css_class("drop-hover"),
+                                          Gdk.DragAction.MOVE)[1])
+        drop.connect("leave", lambda *_: self.remove_css_class("drop-hover"))
+        self.add_controller(drop)
+
+    def set_cards(self, cards):
+        while (child := self.items.get_first_child()):
+            self.items.remove(child)
+        self.count.set_label(str(len(cards)) if cards else "")
+        if not cards:
+            self.items.append(self.empty)
+        for card in cards:
+            self.items.append(self._item(card))
+
+    def _item(self, card):
+        label = Gtk.Label(label=card["title"], xalign=0, ellipsize=3,
+                          max_width_chars=1, hexpand=True,
+                          tooltip_text=card["title"])
+        label.add_css_class("later-item")
+        card_id = card["id"]
+        drag = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+        drag.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_value(card_id))
+        drag.connect("drag-begin", lambda src, d: src.set_icon(
+            Gtk.WidgetPaintable.new(label), 0, 0))
+        label.add_controller(drag)
+
+        menu = Gio.Menu()
+        menu.append("Move to To Do", f"win.card-move::{card_id}:todo")
+        menu.append("Edit…", f"win.card-edit::{card_id}")
+        menu.append("Delete…", f"win.card-delete::{card_id}")
+        right = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+
+        def on_right(gesture, n_press, x, y):
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            pop = Gtk.PopoverMenu(menu_model=menu, has_arrow=False,
+                                  halign=Gtk.Align.START)
+            pop.set_parent(label)
+            rect = Gdk.Rectangle()
+            rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+            pop.set_pointing_to(rect)
+            pop.connect("closed", lambda p: GLib.idle_add(p.unparent))
+            pop.popup()
+
+        right.connect("pressed", on_right)
+        label.add_controller(right)
+        return label
+
+
 class Column(Gtk.Box):
     def __init__(self, win, col, title):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8,
@@ -561,6 +647,10 @@ class Column(Gtk.Box):
         drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
         drop.connect("drop", self._on_drop)
         self.add_controller(drop)
+
+        self.later = LaterBox(win) if col == "todo" else None
+        if self.later:
+            self.append(self.later)
 
     def _on_drop(self, target, card_id, x, y):
         # Reading order: a note goes before the first note that is in a lower
@@ -1077,6 +1167,7 @@ class BoardWindow(Adw.ApplicationWindow):
         self.widgets = {}
         for key, column in self.columns.items():
             column.set_cards(self.board.column(key), self.widgets)
+        self.columns["todo"].later.set_cards(self.board.column("later"))
         self.now.refresh(self.board)
         running = self.board.running()
         self.set_title(f"▶ {running['title']} — Kanban" if running
@@ -1364,7 +1455,7 @@ class BoardWindow(Adw.ApplicationWindow):
 
     def move(self, card_id, col, index=None, force=False):
         card = self.board.get(card_id)
-        if not card or col not in self.columns:
+        if not card or (col not in self.columns and col != "later"):
             return False
         if col == "doing" and not force and self._over_wip(
                 card, lambda: self.move(card_id, col, index, force=True), "Add anyway"):

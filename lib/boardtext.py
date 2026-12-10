@@ -27,7 +27,7 @@ import tempfile
 import time
 
 from lib import tasks, tracker
-from lib.boardstate import (COLUMNS, DEFAULT_ESTIMATE, STATE_PATH, Board,
+from lib.boardstate import (COLUMNS, LATER, DEFAULT_ESTIMATE, STATE_PATH, Board,
                             new_card, random_pose)
 from lib.tasklist import parse_line
 from lib.timer import human_duration, to_iso_duration
@@ -41,13 +41,14 @@ HEADER = """\
 #   A line without "|" gets 30 minutes. Lines starting with # are ignored.
 """
 
-BY_HEADING = {title.lower(): key for key, title in COLUMNS}
+ALL_COLUMNS = COLUMNS + [LATER]
+BY_HEADING = {title.lower(): key for key, title in ALL_COLUMNS}
 BY_HEADING.update({"todo": "todo", "to-do": "todo", "in progress": "doing"})
 
 
 def board_to_text(board):
     out = [HEADER]
-    for key, title in COLUMNS:
+    for key, title in ALL_COLUMNS:
         out.append(f"## {title}")
         for c in board.column(key):
             out.append(f"{human_duration(c['estimate'])} | {c['title']}")
@@ -66,7 +67,7 @@ def parse_text(text):
         if line.startswith("##"):
             name = line.lstrip("#").strip().lower()
             if name not in BY_HEADING:
-                errors.append((n, line, "unknown heading; use To Do, Doing or Done"))
+                errors.append((n, line, "unknown heading; use To Do, Doing, Done or Later"))
             else:
                 col = BY_HEADING[name]
             continue

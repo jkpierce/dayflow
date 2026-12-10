@@ -77,6 +77,10 @@ type a new one to move the note there, and **rest the pointer on a note's text**
 - **Sound on/off**: the speaker button at the top right mutes the alarm (and asks the
   notification not to make a sound), e.g. at night. The notification still shows. It's
   remembered in the board file, and the terminal timer follows it too.
+- **Later**: the small box at the bottom of To Do holds notes that belong "later".
+  Drag a note into it to set it aside, and drag it back out when it's time. Right-click
+  an item there to move it to To Do, edit or delete it. In `dayflow-edit` these notes are
+  under `## Later`.
 - **Drag a note into Done** (or press ✓) to stop tracking and mark the task completed.
   Dragging it back out reopens the task.
 - **Right-click a note** (or use its **⋮** menu) to edit, reset, move or delete it, or

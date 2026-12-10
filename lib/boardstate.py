@@ -26,7 +26,7 @@ COLUMNS = [
     ("done", "Done"),
 ]
 
-# Notes set aside for later: shown in a small box under To Do, not a column.
+# Notes set aside for later: kept in the folder under To Do, not a column.
 LATER = ("later", "Later")
 
 STATE_PATH = Path(
@@ -48,6 +48,7 @@ class Board:
         self.saved_at = None  # when a board/timer last saved (a heartbeat)
         self.wip_limit = DEFAULT_WIP_LIMIT
         self.sound = True  # the header's sound on/off button
+        self.folder_name = "Later"  # the folder under To Do
         self.last_text = None  # what we last read or wrote
         self.load()
 
@@ -60,6 +61,7 @@ class Board:
             self.saved_at = data.get("saved_at")
             self.wip_limit = int(data.get("wip_limit", DEFAULT_WIP_LIMIT))
             self.sound = bool(data.get("sound", True))
+            self.folder_name = data.get("folder_name") or "Later"
         except FileNotFoundError:
             self.cards = []
         except (OSError, ValueError) as e:
@@ -79,6 +81,7 @@ class Board:
         text = json.dumps({"version": 1, "saved_at": self.saved_at,
                            "wip_limit": self.wip_limit,
                            "sound": self.sound,
+                           "folder_name": self.folder_name,
                            "cards": self.cards}, indent=2)
         tmp.write_text(text)
         os.replace(tmp, self.path)

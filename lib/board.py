@@ -19,6 +19,7 @@ import os
 import queue
 import signal
 import sys
+from pathlib import Path
 import threading
 import time
 from pathlib import Path
@@ -74,13 +75,11 @@ CSS = """
     background-color: alpha(var(--accent-bg-color), 0.10);
 }
 .column-title { font-weight: 800; font-size: 1.05em; }
-.later-box { border: 1px solid alpha(var(--window-fg-color), 0.15); border-radius: 8px;
-    padding: 6px 8px; background-color: alpha(var(--window-fg-color), 0.03); }
-.later-box.drop-hover { border-color: var(--accent-bg-color); }
-.later-title { font-weight: 700; font-size: 0.9em; }
-.later-item { padding: 3px 6px; border-radius: 4px; font-size: 0.9em;
-    background-color: alpha(#ff7eb9, 0.18); }
-.later-item:hover { background-color: alpha(#ff7eb9, 0.35); }
+.folder-tile { padding: 4px 10px; border-radius: 10px; }
+.folder-tile.drop-hover { background-color: alpha(var(--accent-bg-color), 0.25); }
+.folder-name { font-weight: 700; }
+.kcard.col-later { background-color: #ff7eb9; opacity: 0.55; }
+.kcard.col-later:hover { opacity: 1; }
 .column-dot { min-width: 10px; min-height: 10px; border-radius: 5px; }
 .dot-todo  { background-color: var(--light-5, #9a9996); }
 .dot-doing { background-color: var(--accent-bg-color); }
@@ -513,83 +512,74 @@ class CardWidget(Gtk.Box):
                                            else "Resume")
 
 
-class LaterBox(Gtk.Box):
-    """Small box at the bottom of To Do for notes that belong "later".
-    Drag notes in and out; right-click an item for its menu."""
+# The blue Ubuntu (Yaru) folder, whatever icon theme is in use; the theme's
+# own folder icon if Yaru-blue isn't installed.
+YARU_BLUE = Path("/usr/share/icons/Yaru-blue/48x48@2x/places")
 
-    def __init__(self, win):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4,
-                         margin_top=6)
-        self.win = win
-        self.add_css_class("later-box")
-        head = Gtk.Box(spacing=6)
-        title = Gtk.Label(label="Later", xalign=0)
-        title.add_css_class("later-title")
-        head.append(title)
-        self.count = Gtk.Label(xalign=1, hexpand=True)
+
+def folder_picture(name="folder"):
+    path = YARU_BLUE / f"{name}.png"
+    if path.exists():
+        pic = Gtk.Picture.new_for_filename(str(path))
+        pic.set_content_fit(Gtk.ContentFit.CONTAIN)
+        pic.set_can_shrink(True)
+        pic.set_size_request(48, 48)
+        return pic
+    return Gtk.Image(icon_name="folder-open" if name == "folder-open" else "folder",
+                     pixel_size=48)
+
+
+class FolderTile(Gtk.Box):
+    """The folder at the bottom of To Do. Drop notes on it and they go
+    inside (out of sight); click it to open it in the To Do column."""
+
+    def __init__(self, column):
+        super().__init__(spacing=10, halign=Gtk.Align.START, margin_top=4)
+        self.column = column
+        self.add_css_class("folder-tile")
+        self.set_cursor_from_name("pointer")
+        self.icon = Gtk.Stack()
+        self.icon.add_named(folder_picture("folder"), "closed")
+        self.icon.add_named(folder_picture("folder-open"), "open")
+        self.append(self.icon)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                       valign=Gtk.Align.CENTER)
+        self.name = Gtk.Label(xalign=0)
+        self.name.add_css_class("folder-name")
+        self.count = Gtk.Label(xalign=0)
         self.count.add_css_class("dim-label")
-        self.count.add_css_class("numeric")
-        head.append(self.count)
-        self.append(head)
-        self.items = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                    propagate_natural_height=True,
-                                    max_content_height=110)
-        scroll.set_child(self.items)
-        self.append(scroll)
-        self.empty = Gtk.Label(label="Drag notes here for later", xalign=0)
-        self.empty.add_css_class("dim-label")
-        self.empty.add_css_class("caption")
+        self.count.add_css_class("caption")
+        text.append(self.name)
+        text.append(self.count)
+        self.append(text)
+
+        click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
+        click.connect("released", lambda *_: column.open_folder(True))
+        self.add_controller(click)
 
         drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
-        drop.connect("drop", lambda t, card_id, x, y: (
-            GLib.idle_add(self.win.move, card_id, "later"), True)[1])
-        drop.connect("enter", lambda *_: (self.add_css_class("drop-hover"),
-                                          Gdk.DragAction.MOVE)[1])
-        drop.connect("leave", lambda *_: self.remove_css_class("drop-hover"))
+        drop.connect("drop", self._on_drop)
+        drop.connect("enter", self._on_enter)
+        drop.connect("leave", lambda *_: self._hover(False))
         self.add_controller(drop)
 
-    def set_cards(self, cards):
-        while (child := self.items.get_first_child()):
-            self.items.remove(child)
-        self.count.set_label(str(len(cards)) if cards else "")
-        if not cards:
-            self.items.append(self.empty)
-        for card in cards:
-            self.items.append(self._item(card))
+    def _hover(self, on):
+        self.icon.set_visible_child_name("open" if on else "closed")
+        (self.add_css_class if on else self.remove_css_class)("drop-hover")
 
-    def _item(self, card):
-        label = Gtk.Label(label=card["title"], xalign=0, ellipsize=3,
-                          max_width_chars=1, hexpand=True,
-                          tooltip_text=card["title"])
-        label.add_css_class("later-item")
-        card_id = card["id"]
-        drag = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
-        drag.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_value(card_id))
-        drag.connect("drag-begin", lambda src, d: src.set_icon(
-            Gtk.WidgetPaintable.new(label), 0, 0))
-        label.add_controller(drag)
+    def _on_enter(self, *_):
+        self._hover(True)
+        return Gdk.DragAction.MOVE
 
-        menu = Gio.Menu()
-        menu.append("Move to To Do", f"win.card-move::{card_id}:todo")
-        menu.append("Edit…", f"win.card-edit::{card_id}")
-        menu.append("Delete…", f"win.card-delete::{card_id}")
-        right = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+    def _on_drop(self, target, card_id, x, y):
+        self._hover(False)
+        GLib.idle_add(self.column.win.move, card_id, "later")
+        return True
 
-        def on_right(gesture, n_press, x, y):
-            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-            pop = Gtk.PopoverMenu(menu_model=menu, has_arrow=False,
-                                  halign=Gtk.Align.START)
-            pop.set_parent(label)
-            rect = Gdk.Rectangle()
-            rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
-            pop.set_pointing_to(rect)
-            pop.connect("closed", lambda p: GLib.idle_add(p.unparent))
-            pop.popup()
-
-        right.connect("pressed", on_right)
-        label.add_controller(right)
-        return label
+    def update(self, name, n):
+        self.name.set_label(name)
+        self.count.set_label("empty" if not n else f"{n} note{'s' if n != 1 else ''}")
+        self.set_tooltip_text(f"Drop notes here to put them in “{name}”; click to open it")
 
 
 class Column(Gtk.Box):
@@ -606,9 +596,24 @@ class Column(Gtk.Box):
         dot.add_css_class("column-dot")
         dot.add_css_class(f"dot-{col}")
         head.append(dot)
-        label = Gtk.Label(label=title, xalign=0)
-        label.add_css_class("column-title")
-        head.append(label)
+        self.title_label = Gtk.Label(label=title, xalign=0)
+        self.title_label.add_css_class("column-title")
+        head.append(self.title_label)
+        self.inside = False  # To Do only: showing the folder's notes
+        if col == "todo":
+            self.back = Gtk.Button(icon_name="go-previous-symbolic",
+                                   tooltip_text="Back to To Do", visible=False)
+            self.back.add_css_class("flat")
+            self.back.add_css_class("circular")
+            self.back.connect("clicked", lambda *_: self.open_folder(False))
+            head.insert_child_after(self.back, dot)
+            self.folder_label = Gtk.Label(xalign=0)
+            self.folder_label.add_css_class("column-title")
+            self.folder_edit = InlineEdit(
+                self.folder_label, win.rename_folder,
+                tooltip="Double-click to rename the folder", presses=2)
+            self.folder_edit.set_visible(False)
+            head.insert_child_after(self.folder_edit, self.title_label)
         self.summary = Gtk.Label(xalign=1, hexpand=True)
         self.summary.add_css_class("dim-label")
         self.summary.add_css_class("numeric")
@@ -648,9 +653,9 @@ class Column(Gtk.Box):
         drop.connect("drop", self._on_drop)
         self.add_controller(drop)
 
-        self.later = LaterBox(win) if col == "todo" else None
-        if self.later:
-            self.append(self.later)
+        self.folder = FolderTile(self) if col == "todo" else None
+        if self.folder:
+            self.append(self.folder)
 
     def _on_drop(self, target, card_id, x, y):
         # Reading order: a note goes before the first note that is in a lower
@@ -668,8 +673,17 @@ class Column(Gtk.Box):
                     break
             index += 1
         # Rebuild after the drag has finished, not inside the drop handler.
-        GLib.idle_add(self.win.move, card_id, self.col, index)
+        GLib.idle_add(self.win.move, card_id, "later" if self.inside else self.col, index)
         return True
+
+    def open_folder(self, inside):
+        """Show the folder's notes in this column (inside) or To Do again."""
+        self.inside = inside
+        self.back.set_visible(inside)
+        self.folder_edit.set_visible(inside)
+        self.title_label.set_visible(not inside)
+        self.folder.set_visible(not inside)
+        self.win.render()
 
     def _card_children(self):
         return list(self._cards)
@@ -733,6 +747,9 @@ class Column(Gtk.Box):
             widgets[card["id"]] = w
             self._cards.append(w)
         self._layout = self._pick_layout() or self._layout
+        if self.col == "todo":
+            self.placeholder.set_label("This folder is empty" if self.inside
+                                       else "Add a card above")
         self._place()
         total = sum(c["estimate"] for c in cards)
         limit = self.win.board.wip_limit if self.col == "doing" else 0
@@ -1165,9 +1182,12 @@ class BoardWindow(Adw.ApplicationWindow):
     def render(self):
         self.zoom_hide()  # its note is about to be rebuilt
         self.widgets = {}
+        todo = self.columns["todo"]
         for key, column in self.columns.items():
-            column.set_cards(self.board.column(key), self.widgets)
-        self.columns["todo"].later.set_cards(self.board.column("later"))
+            shown = "later" if key == "todo" and todo.inside else key
+            column.set_cards(self.board.column(shown), self.widgets)
+        todo.folder.update(self.board.folder_name, len(self.board.column("later")))
+        todo.folder_label.set_label(self.board.folder_name)
         self.now.refresh(self.board)
         running = self.board.running()
         self.set_title(f"▶ {running['title']} — Kanban" if running
@@ -1599,6 +1619,12 @@ class BoardWindow(Adw.ApplicationWindow):
         count = len(self.board.column(card["column"]))
         n = max(1, min(n, count))
         self.move(card_id, card["column"], n - 1)
+
+    def rename_folder(self, name):
+        name = " ".join(name.split())
+        if name and name != self.board.folder_name:
+            self.board.folder_name = name
+            self._commit()
 
     def rename(self, card_id, title):
         card = self.board.get(card_id)

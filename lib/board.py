@@ -27,7 +27,8 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
+gi.require_version("Graphene", "1.0")
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gtk  # noqa: E402
 
 from lib import history, notify, tasks, topbar, tracker  # noqa: E402
 from lib.boardstate import (  # noqa: E402
@@ -142,6 +143,14 @@ CSS = """
 .kcard.note-big .card-meta { font-size: 0.95em; }
 .kcard.note-big button { min-width: 28px; min-height: 28px; }
 .kcard.note-big button image { -gtk-icon-size: 16px; }
+/* hover zoom: the note at full size, drawn over the original */
+.note-zoom { padding: 16px 16px 18px 16px; border-radius: 2px; color: #161616;
+    box-shadow: 0 10px 18px -8px alpha(black, 0.6), 0 1px 2px alpha(black, 0.25); }
+.note-zoom.col-todo { background-color: #ff7eb9; }
+.note-zoom.col-doing { background-color: #fff740; }
+.note-zoom.col-done { background-color: #7afcff; }
+.note-zoom label { color: #161616; font-size: 1.35em; font-weight: 700;
+    font-family: "Comic Sans MS", "Comic Neue", "Comic Sans", cursive; }
 .kcard.done .card-title { text-decoration-line: line-through; opacity: 0.7; }
 .kcard button:hover { background-color: alpha(#161616, 0.12); }
 /* GTK's progress bar wants 150px; let it shrink with small notes. */
@@ -353,6 +362,16 @@ class CardWidget(Gtk.Box):
         top.append(more)
         self.append(top)
 
+        # Hover over the note to see it at full size with all its text.
+        hover = Gtk.EventControllerMotion()
+        hover.connect("enter", lambda *_: win.zoom_soon(self))
+        hover.connect("leave", lambda *_: win.zoom_hide(self))
+        self.add_controller(hover)
+        press = Gtk.GestureClick(button=0)  # any click hides it, to see the note
+        press.connect("pressed", lambda *_: win.zoom_hide(self))
+        press.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        self.add_controller(press)
+
         # Right-click anywhere on the note opens the same menu at the pointer.
         self._menu = menu
         right = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
@@ -431,6 +450,7 @@ class CardWidget(Gtk.Box):
         x, y = getattr(self, "_hot", (0, 0))
         source.set_icon(Gtk.WidgetPaintable.new(self), int(x), int(y))
         self.add_css_class("dragging")
+        self.win.zoom_hide(self)
 
     def _on_drag_end(self, source, drag, delete_data):
         self.remove_css_class("dragging")
@@ -952,7 +972,21 @@ class BoardWindow(Adw.ApplicationWindow):
             cols.append(c)
         body.append(cols)
 
-        view.set_content(body)
+        # The hover zoom sits on top of everything and never takes the mouse,
+        # so the note under it still gets clicks, drags and hover.
+        self.zoom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, can_target=False,
+                            halign=Gtk.Align.START, valign=Gtk.Align.START,
+                            visible=False)
+        self.zoom.add_css_class("note-zoom")
+        self.zoom_label = Gtk.Label(wrap=True, wrap_mode=2, xalign=0, yalign=0,
+                                    max_width_chars=1, valign=Gtk.Align.START)
+        self.zoom.append(self.zoom_label)
+        self._zoom_for = None  # the note the zoom is (about to be) showing
+        self._zoom_wait = None
+        overlay = Gtk.Overlay(child=body)
+        overlay.add_overlay(self.zoom)
+        self._overlay = overlay
+        view.set_content(overlay)
         self.toasts.set_child(view)
         self.set_content(self.toasts)
 
@@ -1039,6 +1073,7 @@ class BoardWindow(Adw.ApplicationWindow):
         self.topbar.update(label, (toggle, True, True, ringing))
 
     def render(self):
+        self.zoom_hide()  # its note is about to be rebuilt
         self.widgets = {}
         for key, column in self.columns.items():
             column.set_cards(self.board.column(key), self.widgets)
@@ -1160,6 +1195,52 @@ class BoardWindow(Adw.ApplicationWindow):
         if not self.board.sound:
             self.stop_alarm()
         self.save()
+
+    # ----- hover zoom ----------------------------------------------------
+
+    ZOOM_DELAY = 350  # ms of hovering before the big note shows
+
+    def zoom_soon(self, w):
+        self.zoom_hide()
+        self._zoom_for = w
+        self._zoom_wait = GLib.timeout_add(self.ZOOM_DELAY, self._zoom_show)
+
+    def zoom_hide(self, w=None):
+        if w is not None and w is not self._zoom_for:
+            return  # leaving a note that isn't the zoomed one
+        if self._zoom_wait:
+            GLib.source_remove(self._zoom_wait)
+            self._zoom_wait = None
+        self._zoom_for = None
+        self.zoom.set_visible(False)
+
+    def _zoom_show(self):
+        self._zoom_wait = None
+        w = self._zoom_for
+        card = self.board.get(w.card_id) if w else None
+        if card is None or not w.get_mapped() or w.has_css_class("dragging"):
+            return False
+        for col in ("todo", "doing", "done"):
+            self.zoom.remove_css_class(f"col-{col}")
+        self.zoom.add_css_class(f"col-{card['column']}")
+        self.zoom_label.set_label(card["title"])
+        size = int(NOTE_MAX * 1.25)
+        self.zoom_label.set_size_request(size - 32, -1)
+        self.zoom.set_size_request(size, size)
+        # Centre it on the note, kept inside the window.
+        ok, pt = w.compute_point(self._overlay, Graphene.Point().init(0, 0))
+        if not ok:
+            return False
+        _, nat = self.zoom.get_preferred_size()
+        width, height = max(size, nat.width), max(size, nat.height)
+        x = pt.x + (w.get_width() - width) / 2
+        y = pt.y + (w.get_height() - height) / 2
+        x = min(max(4, x), self._overlay.get_width() - width - 4)
+        y = min(max(4, y), self._overlay.get_height() - height - 4)
+        self.zoom.set_margin_start(int(max(0, x)))
+        self.zoom.set_margin_top(int(max(0, y)))
+        self.zoom.set_visible(True)
+        return False
 
     def stop_alarm(self):
         """Silence the time's-up alarm (the note keeps counting overtime)."""

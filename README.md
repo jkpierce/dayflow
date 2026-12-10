@@ -53,7 +53,7 @@ room and shrink into 2–4 per row as it fills up, and each lands at a slightly 
 whenever you move it.
 Each note has a small number in its top-left corner: its place in the column, counted
 from the top left in reading order, so 1 in To Do is what's next. **Click the number** and
-type a new one to move the note there, and **double-click a note's text** to edit it in place
+type a new one to move the note there, and **hover over a note** to see a bigger copy (1.25× the largest note size) with all its text; it hides when you move off or click, **double-click its text** to edit it in place
 (Enter or clicking away saves, Esc cancels).
 
 - **Add a note**: type `30min | Write documentation` in the box and press Enter.

@@ -362,11 +362,11 @@ class CardWidget(Gtk.Box):
         top.append(more)
         self.append(top)
 
-        # Hover over the note to see it at full size with all its text.
+        # Rest the pointer on the note's text to see a big copy of it.
         hover = Gtk.EventControllerMotion()
         hover.connect("enter", lambda *_: win.zoom_soon(self))
         hover.connect("leave", lambda *_: win.zoom_hide(self))
-        self.add_controller(hover)
+        self.title.add_controller(hover)
         press = Gtk.GestureClick(button=0)  # any click hides it, to see the note
         press.connect("pressed", lambda *_: win.zoom_hide(self))
         press.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -1198,7 +1198,7 @@ class BoardWindow(Adw.ApplicationWindow):
 
     # ----- hover zoom ----------------------------------------------------
 
-    ZOOM_DELAY = 350  # ms of hovering before the big note shows
+    ZOOM_DELAY = 1000  # ms of resting on a note's text before the big note shows
 
     def zoom_soon(self, w):
         self.zoom_hide()

@@ -57,8 +57,8 @@ type a new one to move the note there, and **rest the pointer on a note's text**
 (Enter or clicking away saves, Esc cancels).
 
 - **Add a note**: type `30min | Write documentation` in the box and press Enter.
-- **Drag notes into Doing** to line up what you're working on; they wait there without
-  starting. **Press ▶** on a note (or in the top panel) to start its timer and Timewarrior
+- **Drag a note into an empty Doing** and its timer starts right away. Notes dragged into
+  Doing while other notes are already there wait without starting. **Press ▶** on a note (or in the top panel) to start its timer and Timewarrior
   tracking. Only one note runs at a time; starting another pauses the first.
 - **WIP limit**: Doing holds at most 2 notes (its work-in-progress limit), shown in its
   header as `1/2`. Adding a third is refused with a reminder to finish or move one back

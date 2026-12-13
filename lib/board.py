@@ -1545,13 +1545,16 @@ class BoardWindow(Adw.ApplicationWindow):
         if card_id == self.alarm_card:
             self.stop_alarm()
         old = card["column"]
+        doing_was_empty = not [c for c in self.board.column("doing") if c is not card]
         self.board.place(card, col, index)
         card.update(random_pose())  # every move lands at a new little angle
 
         if col != old:
             if col != "doing":
                 self._pause(card)
-            # Moving into Doing only parks the note there; ▶ starts it.
+            elif doing_was_empty:
+                self._start(card)  # the only note in Doing starts at once
+            # Into a Doing that already has notes, it's only parked; ▶ starts it.
 
             if col == "done":
                 card["done_at"] = time.time()

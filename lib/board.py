@@ -269,13 +269,15 @@ class InlineEdit(Gtk.Stack):
     Enter or clicking away saves (calls on_commit(text)), Esc cancels."""
 
     def __init__(self, label, on_commit, width_chars=None, digits=False, tooltip=None,
-                 presses=1):
+                 presses=1, start_text=None):
         super().__init__(transition_type=Gtk.StackTransitionType.NONE,
                          hhomogeneous=False, vhomogeneous=False,
                          hexpand=label.get_hexpand(), valign=label.get_valign())
         self.label = label
         self.on_commit = on_commit
         self.presses = presses
+        # What the text box starts with, if not the label's text.
+        self.start_text = start_text or label.get_text
         self.entry = Gtk.Entry(valign=Gtk.Align.START)
         self.entry.add_css_class("inline-edit")
         if width_chars:
@@ -307,7 +309,8 @@ class InlineEdit(Gtk.Stack):
             return  # e.g. the first click of a double-click
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
         self._editing = True
-        self.entry.set_text(self.label.get_text())
+        self._start = self.start_text()
+        self.entry.set_text(self._start)
         self.set_visible_child_name("edit")
         self.entry.grab_focus()  # selects all, so typing replaces it
 
@@ -323,7 +326,7 @@ class InlineEdit(Gtk.Stack):
         self._editing = False
         text = self.entry.get_text().strip()
         self.set_visible_child_name("label")
-        if save and text and text != self.label.get_text():
+        if save and text and text != self._start:
             # After this event: saving re-renders the board, replacing us.
             GLib.idle_add(lambda: (self.on_commit(text), False)[1])
 
@@ -408,7 +411,12 @@ class CardWidget(Gtk.Box):
         self.meta = Gtk.Label(xalign=0, hexpand=True, max_width_chars=1,
                               ellipsize=3)
         self.meta.add_css_class("card-meta")
-        bottom.append(self.meta)
+        # Double-click the time to change the note's estimate.
+        bottom.append(InlineEdit(
+            self.meta, lambda t: win.set_estimate(self.card_id, t),
+            width_chars=6, tooltip="Double-click to change the time", presses=2,
+            start_text=lambda: human_duration(
+                (win.board.get(self.card_id) or {}).get("estimate", 0))))
 
         self.play = None
         if card["column"] in ("todo", "doing"):
@@ -1602,6 +1610,26 @@ class BoardWindow(Adw.ApplicationWindow):
         if card["column"] == "done":
             tasks.mark_done(card["uuid"])
         GLib.idle_add(self.save)
+
+    def set_estimate(self, card_id, text):
+        card = self.board.get(card_id)
+        if not card:
+            return
+        try:
+            seconds = parse_estimate(text)
+        except ValueError:
+            self.toast(f"Not a time: {text} (try 45m, 1h or 1h30)")
+            return
+        if seconds <= 0 or seconds == card["estimate"]:
+            return
+        card["estimate"] = seconds
+        if Board.elapsed(card) < Board.target(card):
+            card["alerted"] = False
+            if card_id == self.alarm_card:
+                self.stop_alarm()
+        self.worker.submit(self._tw, tasks.modify_task, card, card["title"],
+                           to_iso_duration(seconds))
+        self._commit()
 
     def edit_dialog(self, card_id):
         card = self.board.get(card_id)

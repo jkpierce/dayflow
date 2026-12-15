@@ -590,12 +590,28 @@ class FolderTile(Gtk.Box):
         click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
         click.connect("released", lambda *_: column.open_folder(self.fid))
         self.add_controller(click)
+        right = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+        right.connect("pressed", self._on_right_click)
+        self.add_controller(right)
 
         drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
         drop.connect("drop", self._on_drop)
         drop.connect("enter", self._on_enter)
         drop.connect("leave", lambda *_: self._hover(False))
         self.add_controller(drop)
+
+    def _on_right_click(self, gesture, n_press, x, y):
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        menu = Gio.Menu()
+        menu.append("Delete folder…", f"win.delete-folder::{self.fid}")
+        pop = Gtk.PopoverMenu(menu_model=menu, has_arrow=False,
+                              halign=Gtk.Align.START)
+        pop.set_parent(self)
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        pop.set_pointing_to(rect)
+        pop.connect("closed", lambda p: GLib.idle_add(p.unparent))
+        pop.popup()
 
     def _hover(self, on):
         self.icon.set_visible_child_name("open" if on else "closed")
@@ -1217,6 +1233,7 @@ class BoardWindow(Adw.ApplicationWindow):
         add("card-delete", lambda a, p: self.delete_dialog(p.get_string()), "s")
         add("card-move", lambda a, p: self.move(*p.get_string().split(":")), "s")
         add("new-folder", lambda a, p: self.new_folder_dialog(p.get_string()), "s")
+        add("delete-folder", lambda a, p: self.delete_folder_dialog(p.get_string()), "s")
         add("import-file", lambda *_: self.import_dialog())
         add("pull-today", lambda *_: self.pull_today())
         add("clear-done", lambda *_: self.clear_done())
@@ -1787,6 +1804,39 @@ class BoardWindow(Adw.ApplicationWindow):
 
     def new_folder(self, col, name):
         self.board.add_folder(name, col)
+        self._commit()
+
+    def delete_folder_dialog(self, fid):
+        folder = self.board.folder(fid)
+        if not folder:
+            return
+        n = len(self.board.column(fid))
+        if not n:
+            self.delete_folder(fid)
+            return
+        title = dict(COLUMNS)[folder["column"]]
+        d = Adw.AlertDialog(
+            heading=f"Delete “{folder['name']}”?",
+            body=(f"Its note goes back to {title}." if n == 1 else
+                  f"Its {n} notes go back to {title}.")
+                 + " Only the folder is deleted.")
+        d.add_response("cancel", "Cancel")
+        d.add_response("delete", "Delete folder")
+        d.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        d.set_default_response("cancel")
+        d.set_close_response("cancel")
+        d.connect("response", lambda d, r: r == "delete" and self.delete_folder(fid))
+        d.present(self)
+
+    def delete_folder(self, fid):
+        """Remove a folder; its notes go onto its column, after the others."""
+        folder = self.board.folder(fid)
+        if not folder:
+            return
+        for card in self.board.column(fid):
+            self.board.place(card, folder["column"], None)
+        self.board.folders.remove(folder)
+        self.toast(f"Deleted folder “{folder['name']}”")
         self._commit()
 
     def rename(self, card_id, title):

@@ -81,7 +81,8 @@ type a new one to move the note there, and **rest the pointer on a note's text**
   starts with one ("Later"); right-click an empty part of any column → **New folder…**
   to add another there. Drop a note on a folder and it goes inside. Click a folder to
   open it in its column; **← Back** returns. Double-click the folder's name (inside it)
-  to rename it. To take a note out, drag it onto any column's heading (its own column's
+  to rename it; right-click a folder → **Delete folder…** to remove it (its notes go
+  back onto the column). To take a note out, drag it onto any column's heading (its own column's
   heading puts it back on the main board) or onto another column, or right-click it →
   Move to…. A note in a Done folder stays done. In `dayflow-edit` each folder is a
   `## Folder: name` heading under its column.

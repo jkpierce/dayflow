@@ -63,7 +63,8 @@ class Board:
             self.saved_at = data.get("saved_at")
             self.wip_limit = int(data.get("wip_limit", DEFAULT_WIP_LIMIT))
             self.sound = bool(data.get("sound", True))
-            self.folders = data.get("folders") or [
+            # Boards from before there were several folders had one, "Later".
+            self.folders = data["folders"] if "folders" in data else [
                 dict(DEFAULT_FOLDER, name=data.get("folder_name") or "Later")]
         except FileNotFoundError:
             self.cards = []

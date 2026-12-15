@@ -77,11 +77,14 @@ type a new one to move the note there, and **rest the pointer on a note's text**
 - **Sound on/off**: the speaker button at the top right mutes the alarm (and asks the
   notification not to make a sound), e.g. at night. The notification still shows. It's
   remembered in the board file, and the terminal timer follows it too.
-- **Folder**: the blue folder at the bottom of To Do holds notes that belong "later".
-  Drop a note on it and it goes inside, out of sight. Click the folder to open it: To Do
-  then shows the notes inside, and **← Back** returns. Double-click the folder's name
-  (inside it) to rename it. To take a note out, right-click it and Move to To Do, or drag
-  it to Doing. In `dayflow-edit` these notes are under `## Later`.
+- **Folders**: blue folders at the bottom of a column hold notes out of sight. To Do
+  starts with one ("Later"); right-click an empty part of any column → **New folder…**
+  to add another there. Drop a note on a folder and it goes inside. Click a folder to
+  open it in its column; **← Back** returns. Double-click the folder's name (inside it)
+  to rename it. To take a note out, drag it onto any column's heading (its own column's
+  heading puts it back on the main board) or onto another column, or right-click it →
+  Move to…. A note in a Done folder stays done. In `dayflow-edit` each folder is a
+  `## Folder: name` heading under its column.
 - **Forgot to start the timer?** Click a note's progress bar (or the big one in the top
   panel) to move its timer forward to that point, e.g. halfway on a 30-minute note = 15
   minutes done. It only moves forward. The added time also goes into Timewarrior, just

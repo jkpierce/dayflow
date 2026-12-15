@@ -22,7 +22,6 @@ import sys
 from pathlib import Path
 import threading
 import time
-from pathlib import Path
 
 import gi
 
@@ -78,8 +77,8 @@ CSS = """
 .folder-tile { padding: 4px 10px; border-radius: 10px; }
 .folder-tile.drop-hover { background-color: alpha(var(--accent-bg-color), 0.25); }
 .folder-name { font-weight: 700; }
-.kcard.col-later { background-color: #ff7eb9; opacity: 0.55; }
-.kcard.col-later:hover { opacity: 1; }
+.column-head.drop-hover { background-color: alpha(var(--accent-bg-color), 0.25);
+  border-radius: 10px; }
 .column-dot { min-width: 10px; min-height: 10px; border-radius: 5px; }
 .dot-todo  { background-color: var(--light-5, #9a9996); }
 .dot-doing { background-color: var(--accent-bg-color); }
@@ -100,7 +99,8 @@ CSS = """
 .kcard.col-todo  { background-color: #ff7eb9; opacity: 0.55; }
 .kcard.col-doing { background-color: #fff740; }
 .kcard.col-done  { background-color: #7afcff; opacity: 0.3; }
-.kcard.col-todo:hover, .kcard.col-done:hover { opacity: 1; }
+.kcard.col-doing.in-folder { opacity: 0.55; }
+.kcard.col-todo:hover, .kcard.col-done:hover, .kcard.in-folder:hover { opacity: 1; }
 @TILT_RULES@
 .kcard:hover {
     transform: rotate(0deg) scale(1.03);
@@ -337,7 +337,10 @@ class CardWidget(Gtk.Box):
         self.win = win
         self.card_id = card["id"]
         self.add_css_class("kcard")
-        self.add_css_class(f"col-{card['column']}")
+        home = win.board.home(card["column"])
+        self.add_css_class(f"col-{home}")
+        if home != card["column"]:
+            self.add_css_class("in-folder")
         if "tilt" not in card:  # boards saved before notes had a pose
             card.update(random_pose())
         self.add_css_class(f"tilt-{card['tilt'] + MAX_TILT}")
@@ -375,7 +378,7 @@ class CardWidget(Gtk.Box):
         menu = Gio.Menu()
         menu.append("Change time and restart…", f"win.card-retime::{card['id']}")
         menu.append("Edit…", f"win.card-edit::{card['id']}")
-        if card["column"] != "done":
+        if home != "done":
             menu.append("Reset timer", f"win.card-reset::{card['id']}")
         if card["column"] != "todo":
             menu.append("Move to To Do", f"win.card-move::{card['id']}:todo")
@@ -439,7 +442,7 @@ class CardWidget(Gtk.Box):
         self.progress.set_visible(card["column"] == "doing")
         self.append(self.progress)
 
-        if card["column"] == "done":
+        if home == "done":
             self.add_css_class("done")
 
         # Drag source
@@ -505,7 +508,8 @@ class CardWidget(Gtk.Box):
         if card.get("extended"):
             est += f" +{human_duration(card['extended'])}"
 
-        if card["column"] == "done":
+        done = self.win.board.home(card["column"]) == "done"
+        if done:
             short = human_duration(elapsed) if elapsed else est
             text = (f"took {human_duration(elapsed)} · est {est}" if elapsed
                     else f"est {est}")
@@ -522,7 +526,7 @@ class CardWidget(Gtk.Box):
         self.meta.set_label(short)
         self.set_tooltip_text(f"{card['title']}\n{text}")
 
-        if over and card["column"] != "done":
+        if over and not done:
             self.meta.add_css_class("overtime")
             self.progress.add_css_class("overtime")
         else:
@@ -559,12 +563,13 @@ def folder_picture(name="folder"):
 
 
 class FolderTile(Gtk.Box):
-    """The folder at the bottom of To Do. Drop notes on it and they go
-    inside (out of sight); click it to open it in the To Do column."""
+    """A folder at the bottom of a column. Drop notes on it and they go
+    inside (out of sight); click it to open it in its column."""
 
-    def __init__(self, column):
+    def __init__(self, column, folder):
         super().__init__(spacing=10, halign=Gtk.Align.START, margin_top=4)
         self.column = column
+        self.fid = folder["id"]
         self.add_css_class("folder-tile")
         self.set_cursor_from_name("pointer")
         self.icon = Gtk.Stack()
@@ -583,7 +588,7 @@ class FolderTile(Gtk.Box):
         self.append(text)
 
         click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
-        click.connect("released", lambda *_: column.open_folder(True))
+        click.connect("released", lambda *_: column.open_folder(self.fid))
         self.add_controller(click)
 
         drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
@@ -602,7 +607,7 @@ class FolderTile(Gtk.Box):
 
     def _on_drop(self, target, card_id, x, y):
         self._hover(False)
-        GLib.idle_add(self.column.win.move, card_id, "later")
+        GLib.idle_add(self.column.win.move, card_id, self.fid)
         return True
 
     def update(self, name, n):
@@ -620,7 +625,9 @@ class Column(Gtk.Box):
         self.add_css_class("column")
 
         head = Gtk.Box(spacing=8, margin_start=4, margin_end=4)
+        head.add_css_class("column-head")
         head.set_size_request(-1, 34)
+        self.head = head
         dot = Gtk.Box(valign=Gtk.Align.CENTER)
         dot.add_css_class("column-dot")
         dot.add_css_class(f"dot-{col}")
@@ -628,21 +635,28 @@ class Column(Gtk.Box):
         self.title_label = Gtk.Label(label=title, xalign=0)
         self.title_label.add_css_class("column-title")
         head.append(self.title_label)
-        self.inside = False  # To Do only: showing the folder's notes
-        if col == "todo":
-            self.back = Gtk.Button(icon_name="go-previous-symbolic",
-                                   tooltip_text="Back to To Do", visible=False)
-            self.back.add_css_class("flat")
-            self.back.add_css_class("circular")
-            self.back.connect("clicked", lambda *_: self.open_folder(False))
-            head.insert_child_after(self.back, dot)
-            self.folder_label = Gtk.Label(xalign=0)
-            self.folder_label.add_css_class("column-title")
-            self.folder_edit = InlineEdit(
-                self.folder_label, win.rename_folder,
-                tooltip="Double-click to rename the folder", presses=2)
-            self.folder_edit.set_visible(False)
-            head.insert_child_after(self.folder_edit, self.title_label)
+        self.title = title
+        self.inside = None  # the id of the folder shown in this column, if any
+        self.back = Gtk.Button(icon_name="go-previous-symbolic",
+                               tooltip_text=f"Back to {title}", visible=False)
+        self.back.add_css_class("flat")
+        self.back.add_css_class("circular")
+        self.back.connect("clicked", lambda *_: self.open_folder(None))
+        head.insert_child_after(self.back, dot)
+        self.folder_label = Gtk.Label(xalign=0)
+        self.folder_label.add_css_class("column-title")
+        self.folder_edit = InlineEdit(
+            self.folder_label, lambda name: win.rename_folder(self.inside, name),
+            tooltip="Double-click to rename the folder", presses=2)
+        self.folder_edit.set_visible(False)
+        head.insert_child_after(self.folder_edit, self.title_label)
+        # A note dropped on the heading goes onto the column itself: the way
+        # out of an open folder.
+        head_drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        head_drop.connect("drop", self._on_head_drop)
+        head_drop.connect("enter", lambda *_: self._head_hover(True) or Gdk.DragAction.MOVE)
+        head_drop.connect("leave", lambda *_: self._head_hover(False))
+        head.add_controller(head_drop)
         self.summary = Gtk.Label(xalign=1, hexpand=True)
         self.summary.add_css_class("dim-label")
         self.summary.add_css_class("numeric")
@@ -663,10 +677,11 @@ class Column(Gtk.Box):
                              margin_top=6, margin_bottom=12)
         self._cards = []
         self._layout = (NOTE_MAX, 1)  # (note size, notes per row)
+        self.empty_text = {"todo": "Add a card above",
+                           "doing": "Drag a card here to start its timer",
+                           "done": "Drag finished cards here"}[col]
         self.placeholder = Gtk.Label(
-            label={"todo": "Add a card above",
-                   "doing": "Drag a card here to start its timer",
-                   "done": "Drag finished cards here"}[col],
+            label=self.empty_text,
             wrap=True, justify=Gtk.Justification.CENTER,
             margin_top=24, margin_bottom=24,
         )
@@ -682,9 +697,44 @@ class Column(Gtk.Box):
         drop.connect("drop", self._on_drop)
         self.add_controller(drop)
 
-        self.folder = FolderTile(self) if col == "todo" else None
-        if self.folder:
-            self.append(self.folder)
+        self.folders = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE,
+                                   max_children_per_line=4, row_spacing=4,
+                                   column_spacing=4, homogeneous=False)
+        self.append(self.folders)
+
+        menu = Gio.Menu()
+        menu.append("New folder…", f"win.new-folder::{col}")
+        self._menu = menu
+        right = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+        right.connect("pressed", self._on_right_click)
+        self.add_controller(right)
+
+    def _on_right_click(self, gesture, n_press, x, y):
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        pop = Gtk.PopoverMenu(menu_model=self._menu, has_arrow=False,
+                              halign=Gtk.Align.START)
+        pop.set_parent(self)
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        pop.set_pointing_to(rect)
+        pop.connect("closed", lambda p: GLib.idle_add(p.unparent))
+        pop.popup()
+
+    def _head_hover(self, on):
+        (self.head.add_css_class if on else self.head.remove_css_class)("drop-hover")
+
+    def _on_head_drop(self, target, card_id, x, y):
+        self._head_hover(False)
+        GLib.idle_add(self.win.move, card_id, self.col)
+        return True
+
+    def set_folders(self, folders, board):
+        self.folders.remove_all()
+        for f in folders:
+            tile = FolderTile(self, f)
+            tile.update(f["name"], len(board.column(f["id"])))
+            self.folders.append(tile)
+        self.folders.set_visible(bool(folders) and not self.inside)
 
     def _on_drop(self, target, card_id, x, y):
         # Reading order: a note goes before the first note that is in a lower
@@ -702,16 +752,15 @@ class Column(Gtk.Box):
                     break
             index += 1
         # Rebuild after the drag has finished, not inside the drop handler.
-        GLib.idle_add(self.win.move, card_id, "later" if self.inside else self.col, index)
+        GLib.idle_add(self.win.move, card_id, self.inside or self.col, index)
         return True
 
-    def open_folder(self, inside):
-        """Show the folder's notes in this column (inside) or To Do again."""
-        self.inside = inside
-        self.back.set_visible(inside)
-        self.folder_edit.set_visible(inside)
-        self.title_label.set_visible(not inside)
-        self.folder.set_visible(not inside)
+    def open_folder(self, fid):
+        """Show a folder's notes in this column, or (None) the column again."""
+        self.inside = fid
+        self.back.set_visible(bool(fid))
+        self.folder_edit.set_visible(bool(fid))
+        self.title_label.set_visible(not fid)
         self.win.render()
 
     def _card_children(self):
@@ -776,12 +825,13 @@ class Column(Gtk.Box):
             widgets[card["id"]] = w
             self._cards.append(w)
         self._layout = self._pick_layout() or self._layout
-        if self.col == "todo":
-            self.placeholder.set_label("This folder is empty" if self.inside
-                                       else "Add a card above")
+        self.placeholder.set_label(
+            "This folder is empty. Drop a note on the heading above to take it out"
+            if self.inside else self.empty_text)
         self._place()
         total = sum(c["estimate"] for c in cards)
-        limit = self.win.board.wip_limit if self.col == "doing" else 0
+        limit = (self.win.board.wip_limit
+                 if self.col == "doing" and not self.inside else 0)
         if limit:
             # WIP limit: "1/2 · 45m", red when over it.
             text = f"{len(cards)}/{limit}"
@@ -1166,6 +1216,7 @@ class BoardWindow(Adw.ApplicationWindow):
         add("card-retime", lambda a, p: self.retime_dialog(p.get_string()), "s")
         add("card-delete", lambda a, p: self.delete_dialog(p.get_string()), "s")
         add("card-move", lambda a, p: self.move(*p.get_string().split(":")), "s")
+        add("new-folder", lambda a, p: self.new_folder_dialog(p.get_string()), "s")
         add("import-file", lambda *_: self.import_dialog())
         add("pull-today", lambda *_: self.pull_today())
         add("clear-done", lambda *_: self.clear_done())
@@ -1212,12 +1263,15 @@ class BoardWindow(Adw.ApplicationWindow):
     def render(self):
         self.zoom_hide()  # its note is about to be rebuilt
         self.widgets = {}
-        todo = self.columns["todo"]
         for key, column in self.columns.items():
-            shown = "later" if key == "todo" and todo.inside else key
-            column.set_cards(self.board.column(shown), self.widgets)
-        todo.folder.update(self.board.folder_name, len(self.board.column("later")))
-        todo.folder_label.set_label(self.board.folder_name)
+            folder = self.board.folder(column.inside)
+            if column.inside and (folder is None or folder["column"] != key):
+                column.open_folder(None)  # it went away (board edited elsewhere)
+                return
+            column.set_cards(self.board.column(column.inside or key), self.widgets)
+            column.set_folders(self.board.folders_in(key), self.board)
+            if folder:
+                column.folder_label.set_label(folder["name"])
         self.now.refresh(self.board)
         running = self.board.running()
         self.set_title(f"▶ {running['title']} — Kanban" if running
@@ -1363,7 +1417,7 @@ class BoardWindow(Adw.ApplicationWindow):
             return False
         for col in ("todo", "doing", "done"):
             self.zoom.remove_css_class(f"col-{col}")
-        self.zoom.add_css_class(f"col-{card['column']}")
+        self.zoom.add_css_class(f"col-{self.board.home(card['column'])}")
         self.zoom_label.set_label(card["title"])
         size = int(NOTE_MAX * 1.25)
         self.zoom_label.set_size_request(size - 32, -1)
@@ -1536,7 +1590,7 @@ class BoardWindow(Adw.ApplicationWindow):
 
     def move(self, card_id, col, index=None, force=False):
         card = self.board.get(card_id)
-        if not card or (col not in self.columns and col != "later"):
+        if not card or (col not in self.columns and not self.board.folder(col)):
             return False
         if col == "doing" and not force and self._over_wip(
                 card, lambda: self.move(card_id, col, index, force=True), "Add anyway"):
@@ -1556,13 +1610,15 @@ class BoardWindow(Adw.ApplicationWindow):
                 self._start(card)  # the only note in Doing starts at once
             # Into a Doing that already has notes, it's only parked; ▶ starts it.
 
-            if col == "done":
+            was_done = self.board.home(old) == "done"
+            now_done = self.board.home(col) == "done"
+            if now_done and not was_done:
                 card["done_at"] = time.time()
                 self.worker.submit(self._tw, tasks.mark_done, card)
                 nxt = self.board.column("todo")
                 if nxt and not self.board.running():
                     self.toast(f"Done: {card['title']} · next up: {nxt[0]['title']}")
-            elif old == "done":
+            elif was_done and not now_done:
                 card["done_at"] = None
                 self.worker.submit(self._tw, tasks.mark_pending, card)
 
@@ -1610,7 +1666,7 @@ class BoardWindow(Adw.ApplicationWindow):
         # Runs on the worker thread. Setting the uuid here (not via idle_add)
         # means later queued jobs for this card already see it.
         card["uuid"] = tasks.add_task(card["title"], to_iso_duration(card["estimate"]))
-        if card["column"] == "done":
+        if self.board.home(card["column"]) == "done":
             tasks.mark_done(card["uuid"])
         GLib.idle_add(self.save)
 
@@ -1704,11 +1760,34 @@ class BoardWindow(Adw.ApplicationWindow):
         n = max(1, min(n, count))
         self.move(card_id, card["column"], n - 1)
 
-    def rename_folder(self, name):
+    def rename_folder(self, fid, name):
+        folder = self.board.folder(fid)
         name = " ".join(name.split())
-        if name and name != self.board.folder_name:
-            self.board.folder_name = name
+        if folder and name and name != folder["name"]:
+            folder["name"] = name
             self._commit()
+
+    def new_folder_dialog(self, col):
+        title = dict(COLUMNS)[col]
+        entry = Gtk.Entry(placeholder_text="Folder name", activates_default=True)
+        d = Adw.AlertDialog(heading="New folder", body=f"At the bottom of {title}.")
+        d.set_extra_child(entry)
+        d.add_response("cancel", "Cancel")
+        d.add_response("create", "Create")
+        d.set_response_appearance("create", Adw.ResponseAppearance.SUGGESTED)
+        d.set_default_response("create")
+        d.set_close_response("cancel")
+
+        def on_response(d, response):
+            name = " ".join(entry.get_text().split())
+            if response == "create":
+                self.new_folder(col, name or "New folder")
+        d.connect("response", on_response)
+        d.present(self)
+
+    def new_folder(self, col, name):
+        self.board.add_folder(name, col)
+        self._commit()
 
     def rename(self, card_id, title):
         card = self.board.get(card_id)
@@ -1786,7 +1865,7 @@ class BoardWindow(Adw.ApplicationWindow):
         card = self.board.get(card_id)
         if not card:
             return
-        if card["column"] == "done":
+        if self.board.home(card["column"]) == "done":
             body = "Removes the card from the board. The task stays completed in Taskwarrior."
         else:
             body = "Removes the card and deletes its Taskwarrior task. Time already tracked in Timewarrior is kept."
@@ -1800,7 +1879,7 @@ class BoardWindow(Adw.ApplicationWindow):
             if response != "delete":
                 return
             self._pause(card)
-            if card["column"] != "done":
+            if self.board.home(card["column"]) != "done":
                 self.worker.submit(self._tw, tasks.delete_task, card)
             self.board.cards.remove(card)
             self._commit()
@@ -1822,7 +1901,7 @@ class BoardWindow(Adw.ApplicationWindow):
         if not cards:
             self.toast("The board is already empty")
             return
-        open_count = sum(1 for c in cards if c["column"] != "done")
+        open_count = sum(1 for c in cards if self.board.home(c["column"]) != "done")
         n = len(cards)
         body = f"This removes all {n} note{'s' if n != 1 else ''} from the board."
         if open_count:
@@ -1852,7 +1931,7 @@ class BoardWindow(Adw.ApplicationWindow):
             self._pause(running)  # stops Timewarrior, keeps the tracked time
         cards = list(self.board.cards)
         for c in cards:
-            if c["column"] != "done":
+            if self.board.home(c["column"]) != "done":
                 self.worker.submit(self._tw, tasks.delete_task, c)
         self.board.cards.clear()
         self._commit()

@@ -26,8 +26,10 @@ COLUMNS = [
     ("done", "Done"),
 ]
 
-# Notes set aside for later: kept in the folder under To Do, not a column.
-LATER = ("later", "Later")
+# Folders hold notes out of sight at the bottom of a column. A note in a
+# folder has the folder's id as its "column"; the folder says which column
+# it sits in. "later" is the first folder, under To Do.
+DEFAULT_FOLDER = {"id": "later", "name": "Later", "column": "todo"}
 
 STATE_PATH = Path(
     os.environ.get(
@@ -48,7 +50,7 @@ class Board:
         self.saved_at = None  # when a board/timer last saved (a heartbeat)
         self.wip_limit = DEFAULT_WIP_LIMIT
         self.sound = True  # the header's sound on/off button
-        self.folder_name = "Later"  # the folder under To Do
+        self.folders = [dict(DEFAULT_FOLDER)]
         self.last_text = None  # what we last read or wrote
         self.load()
 
@@ -61,7 +63,8 @@ class Board:
             self.saved_at = data.get("saved_at")
             self.wip_limit = int(data.get("wip_limit", DEFAULT_WIP_LIMIT))
             self.sound = bool(data.get("sound", True))
-            self.folder_name = data.get("folder_name") or "Later"
+            self.folders = data.get("folders") or [
+                dict(DEFAULT_FOLDER, name=data.get("folder_name") or "Later")]
         except FileNotFoundError:
             self.cards = []
         except (OSError, ValueError) as e:
@@ -81,7 +84,7 @@ class Board:
         text = json.dumps({"version": 1, "saved_at": self.saved_at,
                            "wip_limit": self.wip_limit,
                            "sound": self.sound,
-                           "folder_name": self.folder_name,
+                           "folders": self.folders,
                            "cards": self.cards}, indent=2)
         tmp.write_text(text)
         os.replace(tmp, self.path)
@@ -100,6 +103,22 @@ class Board:
 
     def get(self, card_id):
         return next((c for c in self.cards if c["id"] == card_id), None)
+
+    def folder(self, fid):
+        return next((f for f in self.folders if f["id"] == fid), None)
+
+    def folders_in(self, col):
+        return [f for f in self.folders if f["column"] == col]
+
+    def home(self, col):
+        """The board column a note is in: its folder's column if in a folder."""
+        f = self.folder(col)
+        return f["column"] if f else col
+
+    def add_folder(self, name, col):
+        f = {"id": "f" + uuidlib.uuid4().hex[:12], "name": name, "column": col}
+        self.folders.append(f)
+        return f
 
     def column(self, col):
         return [c for c in self.cards if c["column"] == col]

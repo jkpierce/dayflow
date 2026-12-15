@@ -27,7 +27,7 @@ import tempfile
 import time
 
 from lib import tasks, tracker
-from lib.boardstate import (COLUMNS, LATER, DEFAULT_ESTIMATE, STATE_PATH, Board,
+from lib.boardstate import (COLUMNS, DEFAULT_ESTIMATE, STATE_PATH, Board,
                             new_card, random_pose)
 from lib.tasklist import parse_line
 from lib.timer import human_duration, to_iso_duration
@@ -41,14 +41,33 @@ HEADER = """\
 #   A line without "|" gets 30 minutes. Lines starting with # are ignored.
 """
 
-ALL_COLUMNS = COLUMNS + [LATER]
-BY_HEADING = {title.lower(): key for key, title in ALL_COLUMNS}
-BY_HEADING.update({"todo": "todo", "to-do": "todo", "in progress": "doing"})
+FOLDER_PREFIX = "Folder: "
+
+
+def sections(board):
+    """[(key, heading)]: each column, then the folders in it."""
+    out = []
+    for key, title in COLUMNS:
+        out.append((key, title))
+        out += [(f["id"], FOLDER_PREFIX + f["name"]) for f in board.folders_in(key)]
+    return out
+
+
+def headings(board):
+    """Heading (lower case) -> column or folder id. A folder also answers
+    to its bare name unless a column has that name."""
+    by = {}
+    for f in board.folders:
+        by.setdefault(f["name"].lower(), f["id"])
+        by[(FOLDER_PREFIX + f["name"]).lower()] = f["id"]
+    by.update({title.lower(): key for key, title in COLUMNS})
+    by.update({"todo": "todo", "to-do": "todo", "in progress": "doing"})
+    return by
 
 
 def board_to_text(board):
     out = [HEADER]
-    for key, title in ALL_COLUMNS:
+    for key, title in sections(board):
         out.append(f"## {title}")
         for c in board.column(key):
             out.append(f"{human_duration(c['estimate'])} | {c['title']}")
@@ -56,8 +75,9 @@ def board_to_text(board):
     return "\n".join(out)
 
 
-def parse_text(text):
+def parse_text(text, board):
     """Return (entries, errors). entries: [(column, seconds, title)]."""
+    by_heading = headings(board)
     entries, errors = [], []
     col = "todo"
     for n, raw in enumerate(text.splitlines(), 1):
@@ -66,10 +86,11 @@ def parse_text(text):
             continue
         if line.startswith("##"):
             name = line.lstrip("#").strip().lower()
-            if name not in BY_HEADING:
-                errors.append((n, line, "unknown heading; use To Do, Doing, Done or Later"))
+            if name not in by_heading:
+                errors.append((n, line, "unknown heading; use To Do, Doing, Done "
+                                        "or a folder's name"))
             else:
-                col = BY_HEADING[name]
+                col = by_heading[name]
             continue
         if line.startswith("#"):
             continue
@@ -100,7 +121,7 @@ def apply_entries(board, entries, now=None):
         if match is None:
             card = new_card(title, seconds, column=col)
             card["uuid"] = tasks.add_task(title, to_iso_duration(seconds))
-            if col == "done":
+            if board.home(col) == "done":
                 card["done_at"] = now
                 tasks.mark_done(card["uuid"])
             result.append(card)
@@ -119,15 +140,16 @@ def apply_entries(board, entries, now=None):
 
         old = card["column"]
         if col != old:
+            was_done, now_done = board.home(old) == "done", board.home(col) == "done"
             if card.get("running_since") and col != "doing":
                 card["spent"] = Board.elapsed(card, now)
                 card["running_since"] = None
                 tracker.stop_tracking()
-            if col == "done":
+            if now_done and not was_done:
                 card["done_at"] = now
                 if card.get("uuid"):
                     tasks.mark_done(card["uuid"])
-            elif old == "done":
+            elif was_done and not now_done:
                 card["done_at"] = None
                 if card.get("uuid"):
                     tasks.mark_pending(card["uuid"])
@@ -140,7 +162,7 @@ def apply_entries(board, entries, now=None):
     for card in unused:  # lines that were deleted
         if card.get("running_since"):
             tracker.stop_tracking()
-        if card["column"] != "done" and card.get("uuid"):
+        if board.home(card["column"]) != "done" and card.get("uuid"):
             tasks.delete_task(card["uuid"])
         removed += 1
 
@@ -174,7 +196,7 @@ def main():
             with open(path) as f:
                 text = "\n".join(l for l in f.read().splitlines()
                                  if not l.startswith(ERROR_PREFIX))
-            entries, errors = parse_text(text)
+            entries, errors = parse_text(text, board)
             if not errors:
                 break
             for n, line, reason in errors:

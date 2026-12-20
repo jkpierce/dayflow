@@ -86,6 +86,10 @@ type a new one to move the note there, and **rest the pointer on a note's text**
   heading puts it back on the main board) or onto another column, or right-click it →
   Move to…. A note in a Done folder stays done. In `dayflow-edit` each folder is a
   `## Folder: name` heading under its column.
+- **Computer sleep**: when the computer goes to sleep (lid closed, suspend), the board
+  pauses the running note first, so the time asleep isn't counted, in the board or in
+  Timewarrior. Press ▶ when you're back. If the sleep signal is ever missed, the board
+  notices the gap when it wakes and pauses the note as of the moment it went quiet.
 - **Forgot to start the timer?** Click a note's progress bar (or the big one in the top
   panel) to move its timer forward to that point, e.g. halfway on a 30-minute note = 15
   minutes done. It only moves forward. The added time also goes into Timewarrior, just

@@ -1211,8 +1211,10 @@ class BoardWindow(Adw.ApplicationWindow):
             print(f"dayflow: no top-bar timer: {e}", file=sys.stderr)
 
         self.render()
+        self._last_tick = time.time()
         GLib.timeout_add(1000, self._tick)
         GLib.idle_add(self._pause_left_running)
+        self._watch_sleep()
         # Re-pick note sizes right after every layout pass (first show,
         # resizes, maximize); it's only arithmetic unless a size changed.
         self.connect("realize", lambda *_: self.get_frame_clock().connect(
@@ -1319,6 +1321,71 @@ class BoardWindow(Adw.ApplicationWindow):
                 print(f"dayflow: couldn't stop Timewarrior: {e}", file=sys.stderr)
         self.save()
 
+    # ----- computer sleep ----------------------------------------------
+
+    def _watch_sleep(self):
+        """Pause the running note when the computer goes to sleep. logind
+        sends PrepareForSleep(true) first; a "delay" inhibitor lock makes it
+        wait (a few seconds at most) until the note is paused and saved."""
+        self._sleep_fd = None
+        try:
+            self._logind = Gio.DBusProxy.new_for_bus_sync(
+                Gio.BusType.SYSTEM, Gio.DBusProxyFlags.DO_NOT_LOAD_PROPERTIES, None,
+                "org.freedesktop.login1", "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager", None)
+        except GLib.Error as e:  # no logind: the tick's catch-up still pauses
+            print(f"dayflow: can't watch for sleep: {e.message}", file=sys.stderr)
+            self._logind = None
+            return
+        self._logind.connect("g-signal", self._on_logind_signal)
+        self._take_sleep_lock()
+
+    def _take_sleep_lock(self):
+        try:
+            _, fds = self._logind.call_with_unix_fd_list_sync(
+                "Inhibit", GLib.Variant("(ssss)", (
+                    "sleep", "Kanban", "Pause the running timer", "delay")),
+                Gio.DBusCallFlags.NONE, -1, None, None)
+            self._sleep_fd = fds.steal_fds()[0]
+        except GLib.Error as e:
+            print(f"dayflow: no sleep lock: {e.message}", file=sys.stderr)
+
+    def _release_sleep_lock(self):
+        if self._sleep_fd is not None:
+            os.close(self._sleep_fd)
+            self._sleep_fd = None
+
+    def _on_logind_signal(self, proxy, sender, signal, params):
+        if signal != "PrepareForSleep":
+            return
+        if params.unpack()[0]:  # going to sleep
+            card = self.board.running()
+            self.pause_now()
+            if card:
+                self.render()
+                self.toast(f"Paused “{card['title']}”: the computer went to sleep",
+                           timeout=10)
+            self._release_sleep_lock()
+        else:  # woke up
+            self._last_tick = time.time()
+            self._take_sleep_lock()
+
+    def _caught_up_after_sleep(self, now):
+        """If the 1 s tick stopped for a while (the computer slept without
+        the signal reaching us), pause the running note as of the last tick."""
+        last, self._last_tick = self._last_tick, now
+        card = self.board.running()
+        if not card or now - last < 60:
+            return
+        card["spent"] = card.get("spent", 0.0) + max(0.0, last - card["running_since"])
+        card["running_since"] = None
+        self.worker.submit(tracker.stop_tracking_at, card["title"], last)
+        self.stop_alarm()
+        self._commit()
+        when = time.strftime("%H:%M", time.localtime(last))
+        self.toast(f"Paused “{card['title']}” at {when}: the computer was asleep",
+                   timeout=10)
+
     def _check_layouts(self):
         ok = True
         for column in self.columns.values():
@@ -1327,6 +1394,7 @@ class BoardWindow(Adw.ApplicationWindow):
 
     def _tick(self):
         now = time.time()
+        self._caught_up_after_sleep(now)
         self._check_layouts()
         self._ticks = getattr(self, "_ticks", 0) + 1
         if self._ticks % 2 == 0 and self.board.changed_on_disk():
